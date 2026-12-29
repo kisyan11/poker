@@ -1,0 +1,738 @@
+/* 菜单字体：从本地 Noto Sans SC Medium 抽出的菜单字形子集，离线可用。 */
+@font-face {
+  font-family:"River Menu Sans";
+  src:url("./assets/fonts/river-menu-500.woff2") format("woff2");
+  font-weight:500;
+  font-display:swap;
+}
+/* Coordinates are measured on the 741 × 1218 portrait view. */
+.frame.at-table:has(.page-room) {
+  --app:min(100vw,64dvh);
+  width:var(--app);
+  background:#004739;
+  border-radius:min(1.3vw,10px);
+}
+.river-room {
+  container-type:size;
+  color:#fff;
+  background:#005743;
+  padding:0;
+  font-family:"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  font-weight:400;
+  text-rendering:geometricPrecision;
+}
+.river-room:before {
+  background:url(./art/table-felt.webp?v=6) center/100% 100% no-repeat;
+  opacity:1;
+  pointer-events:none;
+}
+.river-room[data-felt="1"]:before {filter:hue-rotate(41deg) brightness(.94)}
+.river-room[data-felt="2"]:before {filter:hue-rotate(94deg) saturate(.48) brightness(.94)}
+.river-room[data-felt="3"]:before {filter:hue-rotate(192deg) saturate(.58) brightness(.87)}
+.river-room .board-stage {
+  position:absolute;
+  inset:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  margin:0;
+  width:100%;
+  zoom:1;
+  --unit:min(1cqw,.59cqh);
+  --tile:calc(10 * var(--unit));
+}
+.river-room .board-stage.waiting {--unit:min(1cqw,.61cqh)}
+.river-room .board-stage :is(.rail,.table-shadow,.free-seat span) {display:none}
+.river-room .free-seat {
+  min-width:0;
+  width:var(--tile);
+  height:var(--tile);
+  color:#ffffff91;
+  border-radius:40%;
+  opacity:1;
+}
+.river-room .free-seat svg {
+  width:100%;
+  height:100%;
+  padding:23%;
+  stroke-width:2.1;
+  background:#0124208c;
+  border-radius:inherit;
+  border:max(1px,.29cqw) dashed #a8cdc558;
+  box-shadow:none;
+  backdrop-filter:none;
+  transition:background .15s;
+}
+.river-room .free-seat:hover svg {background:#003a33cf;border-color:#95dcc6bb}
+.river-room .waiting .table-center {inset:0;width:100%;transform:none;display:block;pointer-events:none}
+.river-room .waiting .table-center>* {
+  position:absolute;
+  left:50%;
+  transform:translate(-50%,-50%);
+  pointer-events:auto;
+}
+.river-room .waiting .table-center>button:active {transform:translate(-50%,-50%) scale(.97)}
+.rf-pot {
+  top:26%;
+  height:5%;
+  width:18.8%;
+  font-size:max(11px,2.46cqw);
+  color:#e3fff880;
+  gap:.28cqw;
+}
+.rf-pot span {
+  background:#002f2988;
+  border-radius:.35cqw;
+  width:78%;
+  line-height:max(1.36em,3.62cqw);
+  box-shadow:0 .18cqw .38cqw #83ecc047,inset 0 .2cqw .3cqw #001b1a52;
+}
+.rf-pot:before,.rf-pot:after {
+  content:'';
+  width:9%;
+  height:max(1.2em,3.43cqw);
+  background:#00372eb3;
+  clip-path:polygon(0 0,100% 0,100% 100%,0 100%,22% 50%);
+  margin-top:.68cqw;
+}
+.rf-pot:after {scale:-1 1}
+.river-room .waiting .table-center>.rf-brand {
+  top:36.86%;opacity:.102;
+  display:grid;
+  justify-items:center;
+  pointer-events:none;
+  white-space:nowrap;
+  line-height:1.05;
+}
+.rf-brand svg {width:calc(12.35 * var(--unit));height:calc(12.35 * var(--unit))}
+.rf-brand strong {font-size:calc(3.4 * var(--unit));font-weight:500;letter-spacing:.1em;margin-top:.25cqw}
+.rf-brand span {font-size:calc(1.98 * var(--unit));font-weight:500;letter-spacing:.075em;margin-top:.24cqw}
+.river-room .table-invite {
+  top:46.54%;
+  margin:0;
+  display:grid;
+  place-items:center;
+  width:32.1%;
+  height:max(32px,min(5.46%,9.6cqw));
+  border-radius:12cqw;
+  border:max(1px,.23cqw) solid #ceffef63;
+  font-size:max(14px,3.14cqw);
+  font-weight:400;
+  background:#ffffff1b;
+  color:white;
+  box-shadow:0 .4cqw .9cqw #00292042;
+  padding:0;
+}
+.river-room .table-invite:hover {background:#ffffff37}
+.rf-info {
+  top:53.16%;
+  line-height:1.43;
+  width:42%;
+  color:#d7fff66b;
+  font-size:max(10px,2.1cqw);
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  justify-items:center;
+  white-space:nowrap;
+}
+.rf-info>span,.rf-info>button {max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.rf-info>button {display:block}
+.rf-info button {gap:.2em;min-height:1.43em}
+.rf-details,.rf-time {display:flex;align-items:center;justify-content:center;gap:.45em}
+.rf-details {max-width:100%;flex-wrap:wrap;row-gap:0}
+.rf-time {font-variant-numeric:tabular-nums;gap:.18em}
+.rf-time small {color:#ffdf92}
+.rf-details svg {width:1.1em;height:1.1em;flex:none}
+.rf-info button:hover {color:white}
+.river-room .chair {scale:1;width:18cqw}
+.river-room .waiting .chair-main {width:100%;height:var(--tile)}
+.river-room .waiting .hero {--tile:calc(11.34 * var(--unit))}
+.river-room .waiting .head {
+  background:none;
+  border-radius:36%;
+  height:var(--tile);
+  width:var(--tile);
+  box-shadow:0 .5cqw 1.2cqw #002b2133;
+  border:0;
+}
+.river-room .waiting .head .av {font-size:var(--tile)!important;border-radius:inherit}
+.river-room .waiting .nametag {display:contents}
+.river-room .waiting .nametag span,.river-room .waiting .nametag b {
+  position:absolute;
+  font-size:max(10px,2.18cqw);
+  line-height:1.3;
+  margin:0;
+  font-weight:500;
+  bottom:calc(100% + 1.02cqw);
+  text-shadow:0 1px 3px #001d1866;
+}
+.river-room .waiting .nametag b {
+  top:calc(100% + .92cqw);
+  bottom:auto;
+  min-width:68%;
+  padding:0 .32em;
+  line-height:1.24;
+  border-radius:8cqw;
+  border:1px solid #9bceb681;
+  background:#001c19ac;
+  font-size:max(11px,2.68cqw);
+  font-weight:400;
+  color:#fff;
+}
+.river-room .waiting .hero .nametag b {font-size:max(12px,2.94cqw)}
+.river-room .waiting .chair-label {top:calc(100% + 7cqw);font-size:2.7cqw}
+.river-room .waiting.size-9 .chair:not(.hero) {--tile:9cqw}
+.river-room .waiting.size-9 .chair:not(.hero) .nametag b {top:100%;font-size:2.9cqw}
+.river-room .waiting.size-9 .chair:not(.hero) .nametag span {bottom:100%}
+.rf-tool,.rf-shield {z-index:4}
+.rf-tool {
+  position:relative;
+  height:max(32px,min(8.1cqw,5.2cqh));
+  width:clamp(8.1cqw,36px,10cqw);
+  flex:none;
+  color:white;
+  border-radius:30%;
+}
+.rf-tool i {
+  width:max(18px,min(4.73cqw,3.3cqh));
+  height:max(18px,min(4.73cqw,3.3cqh));
+  background:url(./art/table-tools.png) no-repeat;
+  background-size:800% 100%;
+  filter:drop-shadow(0 .5cqw .58cqw #001d1cb3);
+}
+.rf-tool b {
+  position:absolute;
+  background:#ff5c42;
+  color:white;
+  top:3%;
+  right:1%;
+  font-size:max(10px,2.2cqw);
+  border-radius:2em;
+  padding:0 .36em;
+}
+.rf-tool:hover {background:#ffffff12}
+.rf-top,.river-room>.rf-menu,.rf-shield {
+  position:absolute;
+  top:max(7%,calc(env(safe-area-inset-top) + 4.1cqw));
+  translate:0 -50%;
+}
+.river-room>.rf-menu {left:1.45%}
+.rf-top {right:.95%;display:flex;gap:0;z-index:4}
+.rf-shield {top:84.6%;right:1.6%;width:8.1cqw;height:8.1cqw}
+.rf-shield svg {width:max(16px,4.27cqw);height:max(18px,4.96cqw);filter:drop-shadow(0 0 .8cqw #52e1dc)}
+.rf-bottom {
+  position:absolute;
+  left:0;right:0;
+  bottom:max(calc(6% - max(16px,4.05cqw)),env(safe-area-inset-bottom));
+  z-index:4;
+  padding:0 1.85cqw;
+  pointer-events:none;
+}
+.rf-row {display:flex;gap:.73cqw;align-items:center}
+.rf-bottom button,.rf-bottom .game-buttons {pointer-events:auto}
+.rf-status {flex:1;display:flex;justify-content:center;min-width:0}
+.rf-status .game-sub {font-size:max(10px,2.8cqw)}
+.rf-status .turn-hint {font-size:max(12px,3cqw);color:#ffed9d}
+.rf-bottom.with-actions {bottom:max(1.5cqh,env(safe-area-inset-bottom))}
+.rf-bottom.with-actions .rf-row {height:5.5cqh;margin-bottom:.55cqh}
+.rf-bottom.with-actions .rf-tool {height:100%}
+.rf-bottom .game-buttons {gap:1.9cqw;min-height:0;padding-inline:2.7cqw}
+.rf-bottom .game-buttons>button {
+  font-size:max(12px,min(3.26cqw,2.19cqh));
+  min-height:clamp(36px,5.84cqh,12cqw);
+  border-radius:1.8cqw;
+}
+.rf-bottom .table-action small {font-size:.78em}
+.river-room:has(.with-actions) .rf-shield {top:78.5%}
+.rf-fly {
+  position:absolute;top:59.8%;left:50%;translate:-50% -50%;z-index:5;
+  max-width:62%;white-space:nowrap;
+  font-size:max(12px,3.1cqw);
+  padding:.55em 1em;border-radius:2em;background:#001b1ad9;
+}
+.rf-fly:has(.rf-face) {padding:0;background:none;font-size:9cqw}
+.river-room:has(.waiting) .rf-fly {top:64.6%;max-width:40%}
+.rf-mask {position:absolute;inset:0;z-index:42}
+.rf-mask .rf-menu {
+  position:absolute;left:2.9%;top:max(4.1%,env(safe-area-inset-top));
+  width:max(28%,138px);
+  padding:.2cqw 1.8cqw;
+  border-radius:3.3cqw;
+  background:#262835;
+  color:#fafafa;
+  animation:rf-pop .15s ease-out;
+  transform-origin:5% 5%;
+}
+.rf-menu>button {
+  width:100%;
+  height:min(9.45cqw,8.6cqh);
+  position:relative;
+  gap:2.9cqw;
+  font-family:"River Menu Sans","Noto Sans SC","Microsoft YaHei UI",sans-serif;
+  font-size:max(13px,2.62cqw);
+  font-weight:500;
+  letter-spacing:.012em;
+  white-space:nowrap;
+  justify-content:center;
+  padding-left:0;
+}
+.rf-menu>button+button {border-top:1px solid #fff3}
+.rf-menu>button:hover {color:#a2ffea}
+.rf-menu>button i {width:4.7cqw;height:4.7cqw;background:url(./art/table-menu.png) no-repeat;background-size:600% 100%}
+@keyframes rf-pop {from{opacity:0;scale:.85}}
+/* Room drawers and the bottom reaction tray */
+.river-room .table-overlay {background-color:#0008}
+.river-room .table-overlay.from-left {--drawer-size:64%}
+.river-room .table-overlay.from-right {--drawer-size:64%}
+.river-room .table-drawer {
+  container-type:normal;
+  --edge:2.85cqw;
+  --drawer-base:#1f242f;
+  --drawer-row:#2a3043;
+  --drawer-highlight:#32374b;
+  background:#1f242ff7;
+  font-size:max(12px,3.73cqw);
+  line-height:1.4;
+}
+.river-room .drawer-x {opacity:0;left:auto;right:1cqw;top:1cqw}
+.river-room .drawer-x:focus-visible,.river-room .drawer-x:hover {opacity:1}
+.river-room .drawer-turn {
+  top:48%;
+  bottom:auto;
+  left:auto;
+  right:calc(100% + .4cqw);
+  max-width:11cqw;
+  flex-direction:column;
+  font-size:max(9px,2.55cqw);
+  padding:.6em .18em;
+}
+.river-room .from-left .drawer-turn {left:calc(100% + .4cqw);right:auto;max-width:15cqw}
+.river-room .ranking-head {
+  min-height:0;
+  height:12.5%;
+  padding:0 var(--edge) 1.7cqw;
+  align-items:flex-end;
+}
+.river-room .ranking-head h2 {font-size:max(16px,4.45cqw);font-weight:600}
+.river-room .ranking-head button {font-size:max(12px,3.32cqw);min-height:0;line-height:1.7}
+.river-room .ranking-player {padding:2.42cqw var(--edge);gap:var(--edge);min-height:15.35cqw}
+.river-room .ranking-player .av {font-size:10.28cqw}
+.river-room .ranking-name>.limit,.river-room .ranking-net {font-size:max(13px,3.78cqw)}
+.river-room .ranking-stats {font-size:max(11px,3.06cqw);column-gap:4.68cqw;font-weight:500}
+.river-room .ranking-summary {
+  --pad:3.44cqw;
+  padding:0 var(--pad) max(6.3cqh,env(safe-area-inset-bottom));
+  font-size:max(12px,3.74cqw);
+}
+.river-room .ranking-points {margin:0 calc(-1 * var(--pad));height:7.8cqw;padding:0 var(--pad)}
+.river-room .watch-heading {margin:2.64cqw 0 1.14cqw}
+.river-room .watch-rail {min-height:8.2cqw}
+.river-room .watch-rail>button {width:8.2cqw;height:8.2cqw;border-radius:3.1cqw}
+.river-room .watch-people .av {font-size:8.15cqw}
+.river-room .ranking-totals {
+  margin:1.54cqw 0 0;
+  font-size:max(11px,3.7cqw);
+  line-height:1.82;
+  grid-template-columns:1.16fr 1fr;
+  gap:0 1cqw;
+}
+.river-room .ranking-totals div {column-gap:.25em}
+.river-room .review-head {
+  padding:2.7cqw 9cqw 2cqw var(--edge);
+  font-size:max(12px,3.22cqw);
+  font-weight:400;
+}
+.river-room .review-empty {font-size:max(14px,3.8cqw);gap:7.4cqw;color:#9a9da2}
+.river-room .review-empty svg {width:25.4%}
+.river-room .review-card,.river-room .review-detail {font-size:max(12px,3.2cqw)}
+.river-room .review-detail {min-height:0;overflow:auto}
+.river-room .table-drawer .chat {
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  height:100%;
+  width:100%;
+  --compose:#262e44;
+  --field:#404a66;
+}
+.river-room .chat-scroll {
+  display:flex;
+  flex-direction:column;
+  flex:1;
+  min-height:0;
+  max-height:none;
+  overflow-y:auto;
+  padding:3.7cqw 3.3cqw 2.35cqw 2.72cqw;
+  overscroll-behavior:contain;
+}
+.river-room .chat-scroll:before {content:"";margin-top:auto}
+.river-room .bubble {gap:2.9cqw;align-items:flex-start;margin:3cqw 0 0;flex:none}
+.river-room .bubble>.av,.river-room .bubble>.bare {margin-top:5.15cqw}
+.river-room .bubble .av {font-size:10.55cqw}
+.river-room .bubble>div {min-width:0;max-width:calc(100% - 13.45cqw)}
+.river-room .bubble audio {max-width:100%}
+.river-room .bubble small {color:#bdc7de;font-size:max(11px,2.25cqw);margin-bottom:.62cqw}
+.river-room .bubble p {
+  position:relative;
+  border-radius:1.52cqw;
+  background:#2e3547;
+  font-size:max(14px,2.65cqw);
+  line-height:1.48;
+  max-width:100%;
+  padding:2.2cqw 3cqw;
+  white-space:pre-wrap;
+}
+.river-room .bubble.self p {background:#087a73}
+.river-room .bubble p:not(.emoji):before {
+  content:'';
+  position:absolute;
+  background:inherit;
+  width:2cqw;
+  height:2cqw;
+  top:4cqw;
+  left:-1cqw;
+  rotate:45deg;
+}
+.river-room .bubble.self p:before {left:auto;right:-1cqw}
+.river-room .bubble p.emoji {font-size:11cqw;line-height:1;background:none;padding:0}
+.river-room .empty-chat {color:#a1aabb;margin-bottom:auto}
+.river-room .chat-form {
+  position:relative;
+  gap:2.1cqw;
+  background:var(--compose);
+  border-top:1px solid #ffffff1f;
+  padding:2.15cqw 3.15cqw max(6.4cqh,env(safe-area-inset-bottom));
+}
+.river-room .chat-form input {
+  flex:1;
+  height:9.7cqw;
+  border-radius:1.45cqw;
+  background:var(--field);
+  padding:0 10cqw 0 1.8cqw;
+  font-size:max(15px,3cqw);
+}
+.river-room .chat-form input::placeholder {color:#b9c4d9}
+.river-room .chat-form button {flex:none;width:9.7cqw;height:9.7cqw}
+.river-room .chat-form button:first-child {width:5.2cqw}
+.river-room .chat-form input+button {position:absolute;right:15.85cqw;font-size:5.52cqw}
+.river-room .chat-form input+button svg {stroke-width:1.4}
+.river-room .chat-form .send {background:#00afaa;border-radius:1.52cqw;font-size:4.5cqw}
+.river-room .chat-form .send svg {fill:white;stroke-width:1.1;transform:rotate(12deg)}
+.river-room .chat-form .send:disabled {opacity:.85}
+.river-room .chat-shortcuts {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:1.1cqw;
+  background:var(--compose);
+  padding:1.4cqw 2.6cqw;
+}
+.river-room .chat-shortcuts button {
+  width:100%;
+  min-width:0;
+  min-height:6.8cqw;
+  overflow:hidden;
+  background:var(--field);
+  font-size:max(12px,2.25cqw);
+  padding:.34em .55em;
+  white-space:nowrap;
+}
+.rf-mask:has(.rf-palette) {background:#0007}
+.rf-palette {
+  display:flex;
+  flex-direction:column;
+  background:#212731;
+  height:min(45.3cqh,80cqw);
+  padding-bottom:env(safe-area-inset-bottom);
+}
+.rf-mask .rf-palette {
+  position:absolute;
+  bottom:0;
+  width:100%;
+  animation:rf-up .19s ease-out;
+}
+@keyframes rf-up {from{translate:0 100%}}
+.rf-tabs {display:flex;align-items:center;background:#262e44;gap:2.1cqw;padding:2.15cqw 2.85cqw}
+.rf-tabs button {height:9.7cqw;width:9.7cqw;border-radius:2.9cqw;font-size:4.64cqw}
+.rf-tabs button svg {stroke-width:1.6}
+.rf-tabs button[aria-pressed=true] {background:#39415b}
+.rf-grid {
+  display:grid;
+  grid-template-columns:repeat(7,1fr);
+  grid-auto-rows:13.04cqw;
+  padding:1.85cqw 4.5cqw 2.3cqw;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+}
+.rf-grid button {font-size:9.12cqw;border-radius:23%}
+.rf-grid button:hover {background:#ffffff10}
+.rf-face {display:inline-block;width:1em;height:1em;flex:none;background-image:url(./art/table-faces.png);background-size:700% 500%}
+.rf-palette.inline {height:36cqh;flex:none;padding:0}
+.inline .rf-tabs {padding-block:.8cqw}
+.inline .rf-tabs button {height:7cqw;width:7cqw;font-size:3.8cqw}
+.inline .rf-grid {grid-auto-rows:11cqw;padding:1cqw 3cqw}
+.inline .rf-grid button {font-size:8.5cqw}
+.rf-clock {
+  position:absolute;
+  left:50%;
+  top:50%;
+  translate:-50% -50%;
+  z-index:2;
+  pointer-events:none;
+  color:#dcfff7;
+  font:500 max(14px,min(4.05cqw,2.65cqh))/1.15 "Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums;
+  letter-spacing:.045em;
+  white-space:nowrap;
+  text-shadow:0 .1em .22em #00251d88;
+}
+.rf-clock small {
+  position:absolute;
+  top:50%;
+  right:calc(100% + .65em);
+  translate:0 -50%;
+  font-size:.67em;
+  letter-spacing:0;
+  color:#b5e4ce;
+}
+.rf-clock .rf-paused {left:calc(100% + .65em);right:auto;color:#ffe397}
+.river-room .playing .table-center {
+  top:auto;bottom:52.65%;width:54%;gap:.46cqh;
+  transform:translateX(-50%);
+}
+.river-room .playing .rf-round-info {
+  display:flex;flex-direction:column;align-items:center;
+  position:absolute;top:calc(100% + 5.5cqh);width:100%;
+}
+.river-room .playing .rf-round-info .hand-summary {max-height:7cqh;overflow:auto;overflow-wrap:anywhere;flex:none}
+.river-room .playing .rf-upper-bet {left:64%!important;top:24.5%!important}
+.river-room .playing .rf-round-info .live-note {line-height:1.3}
+.river-room .playing .rf-round-info {max-height:11cqh;overflow-y:auto;overscroll-behavior:contain}
+.river-room .playing .rf-round-info:empty {display:none}
+.river-room .playing .table-center:has(.community + .community) .playing-card {font-size:min(3.32cqw,1.87cqh)}
+.river-room .playing .table-center .pot-total:active {transform:scale(.98)}
+.river-room .playing .chair {width:14.55cqw}
+.river-room .playing .chair:not(.middle) .other-cards {top:calc(1.8 * var(--unit))}
+.river-room .playing .chair-main {width:100%;overflow:visible}
+.river-room .playing .head {width:calc(10 * var(--unit));height:calc(10 * var(--unit));border-radius:32%}
+.river-room .playing .head .av {font-size:calc(9.3 * var(--unit))!important;border-radius:32%}
+.river-room .playing .nametag {font-size:2.6cqw;border-radius:1.5cqw;width:100%;background:#002b26e3;line-height:1.1}
+.river-room .playing .nametag span {font-size:max(9px,2.42cqw)}
+.river-room .playing .nametag b {font-size:max(10px,2.72cqw);color:#fff}
+.river-room .playing .chair-label {font-size:max(9px,2.25cqw);max-width:20cqw;overflow:hidden;text-overflow:ellipsis}
+.river-room .playing .chair .other-cards .playing-card {font-size:calc(1.89 * var(--unit))}
+.river-room .playing .chair .other-cards .playing-card+.playing-card {margin-left:-1.52cqw}
+.river-room .playing .chair .other-cards.open .playing-card+.playing-card {margin-left:-.65cqw}
+.river-room .playing .hero-cards {left:103%}
+.river-room .playing .hero-cards .playing-card {font-size:4.42cqw}
+.river-room .playing .hero-cards:has(.playing-card:nth-child(4)) .playing-card {font-size:3.45cqw}
+.river-room .playing .hero-cards:has(.playing-card:nth-child(5)) .playing-card {font-size:3.05cqw}
+.river-room .playing .community {gap:.64cqw;margin:.12cqh 0}
+.river-room .playing .community .playing-card {font-size:4.04cqw}
+.river-room .playing .card-slot {width:7.72cqw;height:10.6cqw}
+.river-room .playing .pot-chip {font-size:max(9px,2.33cqw)}
+.river-room .playing .pot-total {font-size:max(11px,3.1cqw)}
+.river-room .playing .pot-total b {font-size:1.15em}
+.river-room .playing .free-seat {width:calc(10 * var(--unit));height:calc(10 * var(--unit))}
+.river-room .playing :is(.street-name,.hand-summary,.live-note) {font-size:max(10px,2.65cqw)}
+@container (max-width:440px) {
+  .river-room .rf-info {top:54%;color:#d7fff68c}
+  .river-room .rf-pot {width:22%}
+  .river-room .rf-top .rf-tool {width:9.2cqw}
+  .river-room .waiting .table-invite {width:34%}
+}
+@media(max-height:600px) {
+  .river-room .ranking-head {height:14%;padding-bottom:.6cqw}
+  .river-room .ranking-summary {padding-bottom:max(2cqh,env(safe-area-inset-bottom))}
+  .river-room .ranking-totals {font-size:max(10px,3.5cqw)}
+  .river-room .watch-heading {margin:0}
+  .river-room .chat-form {padding-bottom:max(2cqh,env(safe-area-inset-bottom))}
+}
+@media (prefers-reduced-motion:reduce) {
+  .river-room :is(.rf-mask section,.table-overlay,.table-drawer) {animation-duration:.01ms}
+}
+/* Short windows keep the centre and the action controls independent. */
+@media (orientation:landscape) and (max-height:590px) {
+  .frame.at-table:has(.page-room) {--app:min(100vw,175dvh)}
+  .river-room .board-stage,.river-room .board-stage.waiting {--unit:.61cqh}
+  .river-room .rf-top,.river-room>.rf-menu {top:5.5%;gap:0}
+  .river-room .rf-top {right:1%}
+  .river-room>.rf-menu {left:1%}
+  .river-room .rf-tool {width:6.3cqw;height:11cqh}
+  .river-room .rf-tool i {width:5.3cqh;height:5.3cqh}
+  .river-room .waiting .chair {width:13cqw}
+  .river-room .waiting .chair .nametag span {font-size:2.7cqh;bottom:100%}
+  .river-room .waiting .chair .nametag b {font-size:3cqh;top:100%;min-width:60%}
+  .river-room .waiting .chair.middle:not(.hero) {--tile:8.3cqh}
+  .river-room .waiting.size-9 .chair:not(.hero) {--tile:8.5cqh}
+  .river-room .waiting .hero {--tile:10cqh;top:75%!important}
+  .river-room .waiting .chair-label {top:calc(100% + 4.5cqh);font-size:2.5cqh}
+  .river-room .rf-shield {width:6cqw;height:10cqh;right:1%;top:79%}
+  .river-room .rf-shield svg {width:5cqh;height:6cqh}
+  .river-room .rf-pot {width:15%;font-size:3cqh;top:25%}
+  .river-room .waiting .table-center>.rf-brand {top:35%}
+  .river-room .rf-brand strong,.river-room .rf-brand span {margin-top:0}
+  .river-room .rf-pot span {line-height:4.9cqh}
+  .river-room .rf-pot:before,.river-room .rf-pot:after {height:4.1cqh;margin-top:.55cqh}
+  .river-room .table-invite {width:24%;font-size:3.6cqh;height:7.5cqh;top:45.5%}
+  .river-room .rf-info {font-size:2.79cqh;top:57.7%}
+  .river-room .rf-bottom {bottom:1%;padding-inline:1%}
+  .river-room .rf-bottom.with-actions .rf-row {height:10cqh;margin:0}
+  .river-room .rf-bottom.with-actions .rf-status {position:absolute;left:13%;top:0;width:25%;height:100%}
+  .river-room .rf-bottom .game-buttons {position:absolute;inset:0 16%}
+  .river-room .rf-bottom .game-buttons>button {font-size:3.24cqh;border-radius:1.8cqh;min-height:8.9cqh}
+  .river-room .rf-bottom.with-actions .rf-row {justify-content:flex-start;gap:.7cqw}
+  .river-room .rf-bottom.with-actions .rf-smile {margin-left:auto}
+  .river-room .rf-bottom.with-actions .rf-status {top:-109%;left:21%;width:25%;white-space:nowrap}
+  .river-room .rf-status :is(.turn-hint,.game-sub) {font-size:2.95cqh}
+  .river-room .rf-mask .rf-menu {padding:.2cqw 1.8cqw;width:max(28%,138px)}
+  .river-room .rf-menu>button {font-size:max(12px,3.05cqh);gap:2.9cqh}
+  .river-room .rf-menu>button i {width:4.6cqh;height:4.6cqh}
+  .river-room .table-overlay :is(.table-drawer,.review-empty,.review-head,.ranking-head h2,.ranking-head button,.ranking-name>.limit,.ranking-net,.ranking-stats,.ranking-totals,.ranking-summary,.review-card,.review-detail) {font-size:max(11px,3.6cqh)}
+  .river-room .table-overlay .table-drawer {container-type:inline-size;width:min(64%,110cqh);--edge:3cqh}
+  .river-room .ranking-head {padding:1cqh 3cqh;height:auto}
+  .river-room .ranking-head h2 {font-size:4.5cqh}
+  .river-room .ranking-player {min-height:0;padding:1.6cqh 3cqh}
+  .river-room .ranking-player .av {font-size:10cqh}
+  .river-room .ranking-summary {max-height:49%;overflow:auto}
+  .river-room .ranking-points {height:6.5cqh}
+  .river-room .watch-rail,.river-room .watch-rail button {height:7cqh;min-height:0}
+  .river-room .watch-rail button {width:7cqh}
+  .river-room .ranking-totals {line-height:1.48}
+  .river-room .drawer-turn {max-width:none}
+  .river-room .rf-mask .rf-palette {height:63cqh}
+  .river-room .rf-tabs {padding:1cqh 2.5cqh}
+  .river-room .rf-tabs button {width:9cqh;height:9cqh;font-size:5cqh}
+  .river-room .rf-grid {grid-auto-rows:12cqh;padding:1cqh 4cqh}
+  .river-room .rf-grid button {font-size:9.5cqh}
+  .river-room .chat-form {padding:1cqh 2cqh;gap:2cqh}
+  .river-room .chat-form input {font-size:2.6cqh;padding-right:11cqh;height:10cqh}
+  .river-room .chat-form button {font-size:3.2cqh;width:10cqh;height:10cqh}
+  .river-room .chat-form input+button {right:14cqh}
+  .river-room .chat-shortcuts {padding:1cqh}
+  .river-room .chat-shortcuts button {font-size:max(11px,2.2cqh);min-height:6.8cqh}
+  .river-room .playing .chair {width:10cqw}
+  .river-room .playing .nametag {padding:.2cqh .4cqh;margin-top:0}
+  .river-room .playing .nametag :is(span,b),.river-room .playing .chair-label,.river-room .playing .pot-chip {font-size:2.63cqh}
+  .river-room .playing .chair-label {display:block}
+  .river-room .playing .bot-label,.river-room .playing .pos-badge {font-size:2.2cqh}
+  .river-room .playing .chair:not(.middle) .other-cards {top:1.25cqh}
+  .river-room .playing .chair .other-cards .playing-card {font-size:2.55cqh}
+  .river-room .playing .chair .clock-num {font-size:2.55cqh}
+  .river-room .playing .chair .other-cards .playing-card+.playing-card {margin-left:-.7cqh}
+  .river-room .playing .hero-cards {top:0}
+  .river-room .waiting .hero .nametag b {font-size:3cqh}
+  .river-room:has(.waiting) .rf-fly {top:71%;left:27%}
+  .river-room .playing .hero-cards .playing-card {font-size:4.5cqh}
+  .river-room .playing .hero-cards:has(.playing-card:nth-child(4)) .playing-card {font-size:4cqh}
+  .river-room .playing .community .playing-card {font-size:4.25cqh}
+  .river-room .playing .card-slot {width:8cqh;height:11cqh}
+  .river-room .playing .pot-total {font-size:3.1cqh;padding:.4cqh 2cqh}
+  .river-room .playing :is(.street-name,.hand-summary,.live-note) {font-size:2.8cqh}
+  .river-room .playing .table-center {gap:.2cqh;bottom:53.6%}
+  .river-room .playing .rf-round-info {top:calc(100% + 7.5cqh);max-height:11.5cqh}
+  .river-room .playing .rf-upper-bet {top:24%!important;left:62%!important}
+  .river-room .playing .rf-round-info .live-note {font-size:2.6cqh}
+  .river-room .rf-clock {font-size:max(12px,4.1cqh)}
+  .river-room .rf-clock small {font-size:2.6cqh}
+  .river-room .playing .table-center:has(.community + .community) .playing-card {font-size:3.36cqh}
+  .river-room .playing .pot-chip {padding:.25cqh 1cqh}
+  .river-room .rf-fly {top:73%;left:29%;max-width:26%;font-size:3.1cqh}
+  .river-room .rf-fly:has(.rf-face) {font-size:10cqh}
+}
+/* Keep the upper seat clear of the four tools, including long aliases. */
+.river-room .playing .chair.middle:not(.hero) .other-cards {
+  top:1cqh;
+  right:100%;
+  left:auto;
+}
+.river-room .playing .chair.middle:not(.hero) .pos-badge {top:53%}
+.river-room .playing .chair .clock-num {font-size:max(10px,min(2.6cqw,1.85cqh));min-width:1.4em}
+.river-room .playing .chair.middle:not(.hero) .bot-label {top:0}
+.river-room .playing .chair.middle:not(.hero) .clock-num {bottom:0;right:0}
+.river-room .playing .chair .other-cards:has(.playing-card:nth-child(4)) .playing-card {font-size:calc(1.74 * var(--unit))}
+.river-room .playing .chair .other-cards.open:has(.playing-card:nth-child(4)) .playing-card+.playing-card {margin-left:-1.38cqw}
+.river-room .waiting .free-seat:disabled {opacity:.55}
+.river-room .waiting .chair .nametag span {font-weight:400}
+.river-room .waiting .chair.hero .head .av span {transform:translateY(-.02em)}
+.river-room .rf-grid button:active {transform:scale(.90)}
+.river-room .table-drawer .drawer-turn {white-space:normal;text-align:center;line-height:1.15}
+.river-room .ranking-stats,.river-room .ranking-summary dd {font-weight:400}
+.river-room .rf-menu>button:hover {color:white;background:#ffffff08}
+.river-room .rf-grid button:hover {background-color:transparent}
+.river-room .rf-grid button:hover .rf-face {filter:brightness(1.06)}
+.river-room .ranking-head {height:11.5%;padding-bottom:1.1cqw}
+.river-room .ranking-head h2 {font-size:max(14px,3.8cqw)}
+.river-room .ranking-head button {font-size:max(11px,2.8cqw)}
+.river-room .ranking-player {min-height:12.7cqw;padding:1.7cqw var(--edge);gap:2.2cqw}
+.river-room .ranking-player .av {font-size:8.8cqw}
+.river-room .ranking-name>.limit,.river-room .ranking-net {font-size:max(12px,3.15cqw)}
+.river-room .ranking-stats {font-size:max(10px,2.65cqw);column-gap:3cqw}
+.river-room .ranking-totals {font-size:max(10px,3.15cqw)}
+.river-room:has(.playing) :is(.rf-top,.rf-tool.rf-menu) {top:max(5.55%,calc(env(safe-area-inset-top) + 4.1cqw))}
+@media (orientation:portrait), (min-height:591px) {
+  .river-room .playing .chair.middle:not(.hero) .other-cards {right:104%;top:1.6cqh}
+  .river-room .playing .chair.middle:not(.hero) .pos-badge {left:-1cqw}
+  .river-room .playing .chair.middle:not(.hero) .bot-label {top:1cqw}
+  .river-room .playing .chair.middle:not(.hero) .nametag {max-width:14.6cqw}
+  .river-room .playing.size-9 .chair:not(.hero) .head {width:8.45cqw;height:8.45cqw}
+  .river-room .playing.size-9 .chair:not(.hero) .head .av {font-size:7.85cqw!important}
+  .river-room .playing.size-9 .chair:not(.hero) .nametag {padding:.36cqw}
+  .river-room .playing .hero-cards:has(.playing-card:nth-child(4)) {left:93%}
+  .river-room:has(.playing) .rf-shield {top:81.3%;right:1.1%}
+}
+@media (orientation:landscape) and (max-height:590px) {
+  .river-room .playing.size-9 .chair:not(.hero) .head {height:5.65cqh;width:5.65cqh}
+  .river-room .playing.size-9 .chair:not(.hero) .head .av {font-size:5.2cqh!important}
+  .river-room .playing.size-9 .chair:not(.hero) .nametag {padding:0}
+  .river-room .playing.size-9 .chair:not(.hero) .chair-label {top:59%;left:118%;background:none}
+  .river-room .playing.size-9 .chair.right .chair-label {left:-18%}
+  .river-room .playing .chair .other-cards:has(.playing-card:nth-child(4)) .playing-card {font-size:2.55cqh}
+  .river-room .playing .chair .other-cards.open:has(.playing-card:nth-child(4)) .playing-card+.playing-card {margin-left:-.7cqh}
+  .river-room .rf-bottom .rf-row .rf-status {left:19%}
+  .river-room .rf-top .rf-tool {width:6cqw}
+}
+#root, #root * {-webkit-user-select:none!important;user-select:none!important}
+#root .chat, #root .chat * {-webkit-user-select:text!important;user-select:text!important}
+body.drag-touch-active {cursor:grabbing!important;user-select:none!important;-webkit-user-select:none!important}
+@media(max-height:600px) {
+  .river-room .ranking-head {height:11.5%;padding-bottom:.7cqw}
+  .river-room .ranking-head h2 {font-size:max(12px,3.5cqw)}
+  .river-room .ranking-head button {font-size:max(10px,2.6cqw)}
+  .river-room .ranking-player {min-height:10cqw;padding:1cqw var(--edge);gap:1.8cqw}
+  .river-room .ranking-player .av {font-size:7.4cqw}
+  .river-room .table-overlay .ranking-name>.limit,.river-room .table-overlay .ranking-net {font-size:max(10px,2.7cqw)}
+  .river-room .table-overlay .ranking-stats {font-size:max(9px,2.25cqw);column-gap:2.2cqw}
+  .river-room .table-overlay .ranking-totals {font-size:max(9px,2.7cqw)}
+}
+
+
+/* Chips travel between measured seat balances and the table centre. */
+.river-room .lt-seat.inner-top .lt-bet {top:190%;left:50%;right:auto;translate:-50% -50%}
+.river-room .lt-chip-layer {position:absolute;inset:0;z-index:1;overflow:visible;pointer-events:none}
+.river-room .lt-chip-flight {position:absolute;z-index:6;display:flex;align-items:center;gap:.24em;padding:.15em .48em .15em .2em;border:1px solid #d4fff79c;border-radius:2em;background:linear-gradient(145deg,#1c9487ed,#075d50ee);box-shadow:0 .24cqw .66cqw #001c1777;color:#fff4d4;font-size:max(9px,2.15cqw);line-height:1.1;white-space:nowrap;pointer-events:none;translate:-50% -50%;animation:lt-chip-travel 760ms cubic-bezier(.3,.72,.26,1) both}
+.river-room .lt-chip-flight .lt-chip {width:max(11px,2.8cqw);height:max(11px,2.8cqw)}
+.river-room .lt-chip-flight.to-winner {z-index:8;animation-duration:900ms;animation-delay:var(--payout-start,0ms)}
+.river-room .lt-chip-flight:not(.to-winner) {animation-duration:460ms}
+.river-room .lt-seat .lt-stack.lt-receiving {opacity:0;animation:lt-stack-arrive 240ms ease-out calc(var(--payout-start,0ms) + 700ms) both}
+.river-room .rf-live .lt-board .lt-pending {animation-delay:var(--gather-time,0ms)}
+@keyframes lt-stack-arrive {to {opacity:1;filter:drop-shadow(0 0 .48em #ffdc73)}}
+@keyframes lt-chip-travel {
+  0% {opacity:0;scale:.64;translate:-50% -50%}
+  12% {opacity:1;scale:1.12}
+  51% {opacity:1;scale:1.16;translate:calc(-50% + var(--mx,0px)) calc(-50% + var(--my,0px))}
+  77% {opacity:1;scale:.96;translate:calc(-50% + var(--dx,0px)) calc(-50% + var(--dy,0px))}
+  92% {opacity:1;scale:1.16;translate:calc(-50% + var(--dx,0px)) calc(-50% + var(--dy,0px))}
+  100% {opacity:0;scale:.62;translate:calc(-50% + var(--dx,0px)) calc(-50% + var(--dy,0px))}
+}
+@media(prefers-reduced-motion:reduce) {
+  .river-room .lt-chip-layer {display:none}
+  .river-room .lt-seat .lt-stack.lt-receiving {opacity:1;animation:none}
+  .river-room .rf-live .lt-board .lt-pending {animation-delay:0ms}
+}
+
+/* 实时排名抽屉：收小字号，桌面宽抽屉下不再显得过大。 */
+.river-room .table-overlay .table-drawer .ranking-head h2 {font-size:max(14px,2.8cqw)}
+.river-room .table-overlay .table-drawer .ranking-head button {font-size:max(11px,2.1cqw)}
+.river-room .table-overlay .table-drawer .ranking-name>.limit,
+.river-room .table-overlay .table-drawer .ranking-net {font-size:max(12px,2.35cqw)}
+.river-room .table-overlay .table-drawer .ranking-stats {font-size:max(10px,1.95cqw);column-gap:2.2cqw}
+.river-room .table-overlay .table-drawer .ranking-totals {font-size:max(10px,2.35cqw)}
+.river-room .table-overlay .table-drawer .ranking-summary {font-size:max(11px,2.8cqw)}
+.river-room .table-overlay .table-drawer .ranking-empty {font-size:max(12px,2.4cqw)}

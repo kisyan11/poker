@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>牌局音效试听台</title>
+<style>
+  :root{
+    --bg:#12151c; --panel:#1d222c; --panel-2:#262c38; --line:#333b49;
+    --text:#e8ecf2; --muted:#9aa4b4; --accent:#4f8cff; --accent-2:#2f6fd6;
+    --ok:#36c275; --radius:14px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:"Microsoft YaHei","PingFang SC",system-ui,-apple-system,sans-serif;
+    background:var(--bg);color:var(--text);min-height:100vh;padding:24px 20px 60px;
+  }
+  .wrap{max-width:1080px;margin:0 auto}
+  header{margin-bottom:22px}
+  header h1{font-size:24px;font-weight:700;letter-spacing:.5px}
+  header p{color:var(--muted);margin-top:6px;font-size:14px}
+  .toolbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:18px 0 26px}
+  .toolbar label{font-size:14px;color:var(--muted);display:flex;align-items:center;gap:8px}
+  .toolbar input[type=range]{width:140px;accent-color:var(--accent)}
+  .toolbar .count{margin-left:auto;color:var(--muted);font-size:13px}
+  .group{margin-bottom:30px}
+  .group h2{
+    font-size:16px;font-weight:600;margin-bottom:14px;padding-left:10px;
+    border-left:3px solid var(--accent);
+  }
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:16px;display:flex;flex-direction:column;gap:12px;transition:border-color .15s,transform .15s;
+  }
+  .card:hover{border-color:#465064}
+  .card.playing{border-color:var(--accent);background:var(--panel-2)}
+  .card-top{display:flex;align-items:center;gap:12px}
+  .play-btn{
+    width:44px;height:44px;border-radius:50%;border:none;flex:none;cursor:pointer;
+    background:var(--accent);color:#fff;font-size:18px;display:flex;align-items:center;justify-content:center;
+    transition:background .15s;
+  }
+  .play-btn:hover{background:var(--accent-2)}
+  .play-btn.stop{background:var(--ok)}
+  .meta{flex:1;min-width:0}
+  .meta .name{font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .meta .file{font-size:12px;color:var(--muted);margin-top:3px;word-break:break-all}
+  .meta .sub{font-size:12px;color:var(--muted);margin-top:2px}
+  .audio-row{display:flex;align-items:center;gap:10px}
+  .audio-row audio{flex:1;height:34px;min-width:0}
+  .badge{font-size:11px;color:var(--muted);background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:3px 8px;white-space:nowrap}
+  footer{margin-top:30px;color:var(--muted);font-size:12px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>牌局音效试听台</h1>
+    <p>点击圆形按钮播放 / 停止；切换到其他音效时会自动停止当前播放。音量对全部音效生效。</p>
+  </header>
+
+  <div class="toolbar">
+    <label>全局音量
+      <input id="vol" type="range" min="0" max="100" value="80">
+    </label>
+    <span class="count" id="count"></span>
+  </div>
+
+  <div id="groups"></div>
+
+  <footer>同目录相对路径引用 · 直接双击本文件即可在浏览器中试听</footer>
+</div>
+
+<script>
+// 内联数据：category / 展示名 / 文件名 / 备注
+const DATA = [
+  {category:"牌局流程音效", name:"发牌", file:"deal-card.mp3", sub:"dealcards2"},
+  {category:"牌局流程音效", name:"翻牌 Flop", file:"flop-card.mp3", sub:"fagongpai1"},
+  {category:"牌局流程音效", name:"转牌 / 河牌 Street", file:"street-card.mp3", sub:"fagongpai2"},
+  {category:"牌局流程音效", name:"轮到玩家", file:"player-turn.mp3", sub:"pturn"},
+  {category:"牌局流程音效", name:"获胜", file:"win.mp3", sub:"WinFX"},
+  {category:"牌局流程音效", name:"落败", file:"loss.mp3", sub:"Scoreboard_Loser"},
+
+  {category:"德州专属牌桌音效", name:"桌面亮牌", file:"board-card.mp3", sub:"TurnCard_louder"},
+  {category:"德州专属牌桌音效", name:"筹码入池", file:"chips-to-pot.mp3", sub:"chips_to_pot"},
+  {category:"德州专属牌桌音效", name:"筹码落桌", file:"chips-to-table.mp3", sub:"chips_to_table"},
+  {category:"德州专属牌桌音效", name:"过牌动作", file:"check.mp3", sub:"checkSound"},
+  {category:"德州专属牌桌音效", name:"弃牌动作", file:"fold.mp3", sub:"foldCardSound"},
+  {category:"德州专属牌桌音效", name:"超时提醒", file:"time-warning.mp3", sub:"timeOverTipSound"},
+
+  {category:"行动语音", name:"全压 · 男声", file:"voice-allin-boy.mp3", sub:"allin_boy"},
+  {category:"行动语音", name:"全压 · 女声", file:"voice-allin-girl.mp3", sub:"allin_girl"},
+  {category:"行动语音", name:"下注 · 男声", file:"voice-bet-boy.mp3", sub:"bet_boy"},
+  {category:"行动语音", name:"下注 · 女声", file:"voice-bet-girl.mp3", sub:"bet_girl"},
+  {category:"行动语音", name:"跟注 · 男声", file:"voice-call-boy.mp3", sub:"call_boy"},
+  {category:"行动语音", name:"跟注 · 女声", file:"voice-call-girl.mp3", sub:"call_girl"},
+  {category:"行动语音", name:"过牌 · 男声", file:"voice-check-boy.mp3", sub:"check_boy"},
+  {category:"行动语音", name:"过牌 · 女声", file:"voice-check-girl.mp3", sub:"check_girl"},
+  {category:"行动语音", name:"弃牌 · 男声", file:"voice-fold-boy.mp3", sub:"fold_boy"},
+  {category:"行动语音", name:"弃牌 · 女声", file:"voice-fold-girl.mp3", sub:"fold_girl"},
+  {category:"行动语音", name:"加注 · 男声", file:"voice-raise-boy.mp3", sub:"raise_boy"},
+  {category:"行动语音", name:"加注 · 女声", file:"voice-raise-girl.mp3", sub:"raise_girl"},
+
+  {category:"其他 / 未收录", name:"摊牌 Showdown", file:"showdown.wav", sub:"index.json 未登记"}
+];
+
+const vol = document.getElementById('vol');
+let currentAudio = null;
+let currentBtn = null;
+let currentCard = null;
+
+function stopCurrent(){
+  if(currentAudio){ currentAudio.pause(); currentAudio.currentTime = 0; }
+  if(currentBtn){ currentBtn.classList.remove('stop'); currentBtn.textContent = '▶'; }
+  if(currentCard){ currentCard.classList.remove('playing'); }
+  currentAudio = null; currentBtn = null; currentCard = null;
+}
+
+function fmtSize(bytes){
+  if(bytes == null) return '';
+  return bytes >= 1024 ? (bytes/1024).toFixed(1)+' KB' : bytes+' B';
+}
+
+const groupsEl = document.getElementById('groups');
+const cats = [...new Set(DATA.map(d=>d.category))];
+let total = 0;
+
+cats.forEach(cat=>{
+  const group = document.createElement('div');
+  group.className = 'group';
+  const h2 = document.createElement('h2');
+  h2.textContent = cat;
+  group.appendChild(h2);
+  const grid = document.createElement('div');
+  grid.className = 'grid';
+
+  DATA.filter(d=>d.category===cat).forEach(d=>{
+    total++;
+    const card = document.createElement('div');
+    card.className = 'card';
+
+    const top = document.createElement('div');
+    top.className = 'card-top';
+
+    const btn = document.createElement('button');
+    btn.className = 'play-btn';
+    btn.textContent = '▶';
+    btn.title = '播放 / 停止';
+
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = d.name;
+    const file = document.createElement('div');
+    file.className = 'file';
+    file.textContent = d.file;
+    const sub = document.createElement('div');
+    sub.className = 'sub';
+    sub.textContent = d.sub;
+    meta.appendChild(name); meta.appendChild(file); meta.appendChild(sub);
+
+    top.appendChild(btn); top.appendChild(meta);
+
+    const row = document.createElement('div');
+    row.className = 'audio-row';
+    const audio = document.createElement('audio');
+    audio.src = d.file;
+    audio.preload = 'metadata';
+    audio.controls = true;
+    audio.volume = vol.value/100;
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = '--:--';
+    audio.addEventListener('loadedmetadata', ()=>{
+      const t = audio.duration;
+      if(isFinite(t)){
+        const m = Math.floor(t/60), s = Math.floor(t%60);
+        badge.textContent = m + ':' + String(s).padStart(2,'0');
+      }
+    });
+    audio.addEventListener('ended', ()=>{
+      btn.classList.remove('stop'); btn.textContent = '▶';
+      card.classList.remove('playing');
+      if(currentAudio===audio){ currentAudio=null; currentBtn=null; currentCard=null; }
+    });
+    row.appendChild(audio); row.appendChild(badge);
+
+    btn.addEventListener('click', ()=>{
+      if(currentAudio === audio){
+        stopCurrent(); return;
+      }
+      stopCurrent();
+      currentAudio = audio; currentBtn = btn; currentCard = card;
+      card.classList.add('playing');
+      btn.classList.add('stop');
+      btn.textContent = '■';
+      audio.currentTime = 0;
+      audio.play().catch(err=>{
+        alert('无法播放：' + d.file + '\n' + err);
+        stopCurrent();
+      });
+    });
+
+    card.appendChild(top); card.appendChild(row);
+    grid.appendChild(card);
+  });
+
+  group.appendChild(grid);
+  groupsEl.appendChild(group);
+});
+
+vol.addEventListener('input', ()=>{
+  const v = vol.value/100;
+  document.querySelectorAll('audio').forEach(a=>a.volume = v);
+});
+
+document.getElementById('count').textContent = '共 ' + total + ' 个音效';
+</script>
+</body>
+</html>

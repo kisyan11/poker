@@ -1,0 +1,170 @@
+[
+  {
+    "key": "deal-card",
+    "category": "牌局流程音效",
+    "source": "resources/audio/dealcards2",
+    "file": "deal-card.mp3",
+    "bytes": 4432
+  },
+  {
+    "key": "board-card",
+    "category": "德州专属牌桌音效",
+    "source": "resources/pkw/zh_CN/game/dzpoker/audio/TurnCard_louder",
+    "file": "board-card.mp3",
+    "bytes": 14529
+  },
+  {
+    "key": "flop-card",
+    "category": "牌局流程音效",
+    "source": "resources/audio/fagongpai1",
+    "file": "flop-card.mp3",
+    "bytes": 24224
+  },
+  {
+    "key": "street-card",
+    "category": "牌局流程音效",
+    "source": "resources/audio/fagongpai2",
+    "file": "street-card.mp3",
+    "bytes": 6944
+  },
+  {
+    "key": "player-turn",
+    "category": "牌局流程音效",
+    "source": "resources/audio/pturn",
+    "file": "player-turn.mp3",
+    "bytes": 6940
+  },
+  {
+    "key": "chips-to-pot",
+    "category": "德州专属牌桌音效",
+    "source": "resources/pkw/zh_CN/game/dzpoker/audio/chips_to_pot",
+    "file": "chips-to-pot.mp3",
+    "bytes": 8612
+  },
+  {
+    "key": "chips-to-table",
+    "category": "德州专属牌桌音效",
+    "source": "resources/pkw/zh_CN/game/dzpoker/audio/chips_to_table",
+    "file": "chips-to-table.mp3",
+    "bytes": 5268
+  },
+  {
+    "key": "check",
+    "category": "德州专属牌桌音效",
+    "source": "resources/pkw/zh_CN/game/dzpoker/audio/checkSound",
+    "file": "check.mp3",
+    "bytes": 4205
+  },
+  {
+    "key": "fold",
+    "category": "德州专属牌桌音效",
+    "source": "resources/pkw/zh_CN/game/dzpoker/audio/foldCardSound",
+    "file": "fold.mp3",
+    "bytes": 2533
+  },
+  {
+    "key": "time-warning",
+    "category": "德州专属牌桌音效",
+    "source": "resources/pkw/zh_CN/game/dzpoker/audio/timeOverTipSound",
+    "file": "time-warning.mp3",
+    "bytes": 26375
+  },
+  {
+    "key": "win",
+    "category": "牌局流程音效",
+    "source": "resources/audio/WinFX",
+    "file": "win.mp3",
+    "bytes": 52262
+  },
+  {
+    "key": "loss",
+    "category": "牌局流程音效",
+    "source": "resources/audio/Scoreboard_Loser",
+    "file": "loss.mp3",
+    "bytes": 87556
+  },
+  {
+    "key": "voice-allin-boy",
+    "category": "行动语音",
+    "source": "resources/audio/zh/allin_boy",
+    "file": "voice-allin-boy.mp3",
+    "bytes": 14432
+  },
+  {
+    "key": "voice-allin-girl",
+    "category": "行动语音",
+    "source": "resources/audio/zh/allin_girl",
+    "file": "voice-allin-girl.mp3",
+    "bytes": 18464
+  },
+  {
+    "key": "voice-bet-boy",
+    "category": "行动语音",
+    "source": "resources/audio/zh/bet_boy",
+    "file": "voice-bet-boy.mp3",
+    "bytes": 16160
+  },
+  {
+    "key": "voice-bet-girl",
+    "category": "行动语音",
+    "source": "resources/audio/zh/bet_girl",
+    "file": "voice-bet-girl.mp3",
+    "bytes": 19040
+  },
+  {
+    "key": "voice-call-boy",
+    "category": "行动语音",
+    "source": "resources/audio/zh/call_boy",
+    "file": "voice-call-boy.mp3",
+    "bytes": 13856
+  },
+  {
+    "key": "voice-call-girl",
+    "category": "行动语音",
+    "source": "resources/audio/zh/call_girl",
+    "file": "voice-call-girl.mp3",
+    "bytes": 19040
+  },
+  {
+    "key": "voice-check-boy",
+    "category": "行动语音",
+    "source": "resources/audio/zh/check_boy",
+    "file": "voice-check-boy.mp3",
+    "bytes": 13280
+  },
+  {
+    "key": "voice-check-girl",
+    "category": "行动语音",
+    "source": "resources/audio/zh/check_girl",
+    "file": "voice-check-girl.mp3",
+    "bytes": 15584
+  },
+  {
+    "key": "voice-fold-boy",
+    "category": "行动语音",
+    "source": "resources/audio/zh/fold_boy",
+    "file": "voice-fold-boy.mp3",
+    "bytes": 13856
+  },
+  {
+    "key": "voice-fold-girl",
+    "category": "行动语音",
+    "source": "resources/audio/zh/fold_girl",
+    "file": "voice-fold-girl.mp3",
+    "bytes": 17888
+  },
+  {
+    "key": "voice-raise-boy",
+    "category": "行动语音",
+    "source": "resources/audio/zh/raise_boy",
+    "file": "voice-raise-boy.mp3",
+    "bytes": 15584
+  },
+  {
+    "key": "voice-raise-girl",
+    "category": "行动语音",
+    "source": "resources/audio/zh/raise_girl",
+    "file": "voice-raise-girl.mp3",
+    "bytes": 15584
+  }
+]

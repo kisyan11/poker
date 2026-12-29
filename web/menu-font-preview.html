@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>牌桌菜单字体方案对比</title>
+<link rel="stylesheet" href="./table.css?v=17">
+<style>
+* {box-sizing:border-box}
+button {font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;display:flex;align-items:center;justify-content:flex-start}
+@font-face {font-family:"River Menu Sans";src:url("./assets/fonts/river-menu-500.woff2") format("woff2");font-weight:500;font-display:swap}
+@font-face {font-family:"River Menu Sans";src:url("./assets/fonts/river-menu-600.woff2") format("woff2");font-weight:600;font-display:swap}
+html,body {margin:0;background:#0c1b17;color:#d7e8e2}
+body {font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;padding:22px 24px 30px}
+h1 {font-size:24px;margin:0 0 4px;font-weight:600;color:#fff}
+.lead {margin:0 0 18px;font-size:14px;color:#a9c4ba}
+.sheet {display:flex;gap:26px;align-items:flex-start}
+.option {width:788px;flex:none}
+.option h2 {font-size:23px;margin:0 0 3px;color:#fff;font-weight:600}
+.option h2 small {font-size:14px;font-weight:400;color:#9ed6c4;margin-left:10px}
+.option p {margin:0 0 12px;font-size:14px;color:#b4c9c1}
+.stage {position:relative;width:788px;height:660px;overflow:hidden;border-radius:16px}
+.river-room.preview-room {position:relative;width:788px;height:1231px;overflow:hidden;container-type:size;background:#005743 url(./art/table-felt.webp) center/100% 100% no-repeat}
+.preview-room .rf-mask {position:absolute;inset:0}
+.preview-room .rf-menu {position:absolute}
+/* A：轻量保守，沿用系统字体（微软雅黑） */
+.preview-room.opt-a .rf-menu>button {font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;font-size:max(14px,2.9cqw);font-weight:400;letter-spacing:0;height:min(10.2cqw,9.2cqh);gap:3.5cqw}
+.preview-room.opt-a .rf-menu>button i {width:5.2cqw;height:5.2cqw}
+/* B：均衡推荐，Noto Sans SC Medium */
+.preview-room.opt-b .rf-menu>button {font-family:"River Menu Sans","Noto Sans SC","Microsoft YaHei UI",sans-serif;font-size:max(13px,2.62cqw);font-weight:500;letter-spacing:.012em;height:min(9.45cqw,8.6cqh);gap:2.9cqw}
+.preview-room.opt-b .rf-menu>button i {width:4.7cqw;height:4.7cqw}
+/* C：紧凑清晰，Noto Sans SC Bold */
+.preview-room.opt-c .rf-menu>button {font-family:"River Menu Sans","Noto Sans SC","Microsoft YaHei UI",sans-serif;font-size:max(12px,2.22cqw);font-weight:600;letter-spacing:.012em;height:min(8.6cqw,7.6cqh);gap:2.4cqw}
+.preview-room.opt-c .rf-menu>button i {width:4.2cqw;height:4.2cqw}
+</style>
+</head>
+<body>
+<h1>牌桌菜单 · 字体缩小三版对比</h1>
+<p class="lead">同一块 788px 宽牌桌容器（与 810×1231 截图同比例），仅比较字体/字号/行高，不动菜单底色、宽度与功能。</p>
+<div class="sheet">
+  <div class="option">
+    <h2>A · 轻量保守<small>推荐不想换字体时选它</small></h2>
+    <p>约 23px · 字重 400 · 原系统字体（微软雅黑）· 行高 80px · 图标 41px</p>
+    <div class="stage"><div class="river-room preview-room opt-a"><div class="rf-mask"><section class="rf-menu" role="dialog" aria-label="牌桌菜单">
+      <button type="button"><i aria-hidden="true" style="background-position:0% 50%"></i>退出牌局</button>
+      <button type="button"><i aria-hidden="true" style="background-position:20% 50%"></i>站起围观</button>
+      <button type="button"><i aria-hidden="true" style="background-position:40% 50%"></i>解散牌局</button>
+      <button type="button"><i aria-hidden="true" style="background-position:60% 50%"></i>规则说明</button>
+      <button type="button"><i aria-hidden="true" style="background-position:80% 50%"></i>回到牌桌</button>
+      <button type="button"><i aria-hidden="true" style="background-position:100% 50%"></i>桌面设置</button>
+    </section></div></div></div>
+  </div>
+  <div class="option">
+    <h2>B · 均衡推荐<small>更现代、更清楚</small></h2>
+    <p>约 21px · 字重 500 · Noto Sans SC Medium（内嵌子集）· 行高 74px · 图标 37px</p>
+    <div class="stage"><div class="river-room preview-room opt-b"><div class="rf-mask"><section class="rf-menu" role="dialog" aria-label="牌桌菜单">
+      <button type="button"><i aria-hidden="true" style="background-position:0% 50%"></i>退出牌局</button>
+      <button type="button"><i aria-hidden="true" style="background-position:20% 50%"></i>站起围观</button>
+      <button type="button"><i aria-hidden="true" style="background-position:40% 50%"></i>解散牌局</button>
+      <button type="button"><i aria-hidden="true" style="background-position:60% 50%"></i>规则说明</button>
+      <button type="button"><i aria-hidden="true" style="background-position:80% 50%"></i>回到牌桌</button>
+      <button type="button"><i aria-hidden="true" style="background-position:100% 50%"></i>桌面设置</button>
+    </section></div></div></div>
+  </div>
+  <div class="option">
+    <h2>C · 紧凑清晰<small>最省空间、小字更醒目</small></h2>
+    <p>约 17.5px · 字重 600 · Noto Sans SC Bold（内嵌子集）· 行高 68px · 图标 33px</p>
+    <div class="stage"><div class="river-room preview-room opt-c"><div class="rf-mask"><section class="rf-menu" role="dialog" aria-label="牌桌菜单">
+      <button type="button"><i aria-hidden="true" style="background-position:0% 50%"></i>退出牌局</button>
+      <button type="button"><i aria-hidden="true" style="background-position:20% 50%"></i>站起围观</button>
+      <button type="button"><i aria-hidden="true" style="background-position:40% 50%"></i>解散牌局</button>
+      <button type="button"><i aria-hidden="true" style="background-position:60% 50%"></i>规则说明</button>
+      <button type="button"><i aria-hidden="true" style="background-position:80% 50%"></i>回到牌桌</button>
+      <button type="button"><i aria-hidden="true" style="background-position:100% 50%"></i>桌面设置</button>
+    </section></div></div></div>
+  </div>
+</div>
+</body>
+</html>

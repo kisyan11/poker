@@ -1,0 +1,41 @@
+.rf-rebuy-mask {position:absolute;inset:0;display:grid;place-items:center;background:#0007;z-index:45}
+.rf-rebuy {position:relative;top:.5%;width:min(68.6cqw,70cqh);height:min(55.8cqh,91.7cqw);background:#14211ff2;border-radius:1.9cqw;overflow:hidden;outline:none;color:#eff7f5;container-type:size;font-weight:400}
+.rf-rebuy>* {position:absolute;left:50%;translate:-50% -50%;margin:0;padding:0;width:88%;text-align:center}
+.rb-tabs,.rb-limits {display:flex;align-items:center;justify-content:space-between}
+.rb-tabs {top:5%;height:10%;width:100%;border-bottom:1px solid #ffffff1a;padding:0 3%}
+.rb-tabs button,.rb-limits button {color:#ffffff85;font-size:max(13px,4.38cqw);height:100%;position:relative}
+.rb-tabs button {flex:1}
+.rb-tabs button[aria-pressed=true] {color:#00b7b2}
+.rb-tabs button[aria-pressed=true]::after {content:'';position:absolute;bottom:-1px;height:max(2px,.68cqw);background:currentColor;width:35%}
+.rf-rebuy .rb-amount {top:19.9%;height:11.25%;font:500 14.2cqw/1 Arial,sans-serif;letter-spacing:.012em;color:#00afa9;background:none;border:none;appearance:textfield}
+.rb-amount::-webkit-inner-spin-button,.rb-amount::-webkit-outer-spin-button {appearance:none}
+.rb-bb {top:28%;font:400 5.45cqw/1 Arial,sans-serif;color:#00b9b3}
+.rb-bb small {color:inherit;font-size:.8em}
+.rb-title {top:32.9%;font-size:max(13px,4.65cqw)}
+.rf-rebuy input.rb-slider {appearance:none;top:41.1%;width:91.3%;height:max(28px,8cqw);background:transparent;cursor:pointer;accent-color:#00b7b0}
+.rf-rebuy input.rb-slider[type=range]::-webkit-slider-runnable-track {height:1.56cqw;border-radius:2cqw;background:linear-gradient(to right,#00aca7 var(--filled),#293a37 var(--filled))}
+.rf-rebuy input.rb-slider[type=range]::-webkit-slider-thumb {appearance:none;border-radius:50%;width:6.15cqw;height:6.15cqw;margin-top:-2.3cqw;border:.69cqw solid #b8d9d2;background:linear-gradient(#52a994,#358571)}
+.river-room:has(.rf-rebuy-mask) .rf-bottom.with-actions .game-buttons {display:none}
+.river-room:has(.rf-rebuy-mask) .rf-status {visibility:hidden}
+.rb-limits {top:47.55%;height:7%;width:85%}
+.rb-limits button:hover {color:white}
+.rf-rebuy .rb-tip {top:76%;color:#ffffff85;font-size:max(11px,3.55cqw);line-height:1.3}
+.rf-rebuy .rb-submit {top:92%;height:11.5%;width:94%;border-radius:2.6cqw;background:#00afa9;color:#fff;font-size:max(15px,5cqw)}
+.rf-rebuy .rb-submit:hover {background:#06bcb4}
+.rf-rebuy :focus-visible {outline:2px solid #93ded8;outline-offset:-2px}
+@container (max-width:440px) {
+ .rf-rebuy {width:78cqw;height:min(62cqh,104cqw)}
+ .rb-limits {top:50%}
+ .rb-title {top:33.4%}
+}
+@media(orientation:landscape) and (max-height:590px) {
+ .rf-rebuy {top:0;width:min(76cqw,98cqh);height:92cqh}
+ .rb-tabs {height:12%;top:6%}
+ .rf-rebuy .rb-amount {font-size:10cqh;top:20.4%}
+ .rb-bb {top:30%;font-size:4.4cqh}
+ .rb-title {top:37%;font-size:4cqh}
+ .rf-rebuy input.rb-slider {top:47%}
+ .rb-limits {top:56%;height:9%}
+ .rf-rebuy .rb-tip {top:72%}
+ .rf-rebuy .rb-submit {height:14%;top:89%}
+}
