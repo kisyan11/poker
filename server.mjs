@@ -2462,20 +2462,132 @@ var store = process.env.RIVER_DATA || join(root, "data");
 mkdirSync(store, { recursive: true });
 var db = new DatabaseSync(join(store, "game.sqlite"));
 db.exec(
-  "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS app (id INTEGER PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS hands (id TEXT PRIMARY KEY, room TEXT NOT NULL, at INTEGER, value TEXT NOT NULL); CREATE INDEX IF NOT EXISTS h_at ON hands(at); CREATE INDEX IF NOT EXISTS h_room ON hands(room)"
+  "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; CREATE TABLE IF NOT EXISTS app (id INTEGER PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS hands (id TEXT PRIMARY KEY, room TEXT NOT NULL, at INTEGER, value TEXT NOT NULL); CREATE INDEX IF NOT EXISTS h_at ON hands(at); CREATE INDEX IF NOT EXISTS h_room ON hands(room); CREATE TABLE IF NOT EXISTS entities (kind TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL DEFAULT '', value TEXT NOT NULL, PRIMARY KEY(kind,id)); CREATE INDEX IF NOT EXISTS e_owner ON entities(kind,owner); CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
 );
 var insert = db.prepare("INSERT OR REPLACE INTO app (id,value) VALUES (1,?)");
 var handPut = db.prepare("INSERT OR REPLACE INTO hands (id,room,at,value) VALUES(?,?,?,?)");
 var handGet = db.prepare("SELECT value FROM hands WHERE id=?");
-// Keep unsupported rooms on disk, outside live play, listings and seat checks.
+// SCALE1 落库增量：状态拆行存 entities(kind,id,owner,value) + meta(key,value)，
+// 每次 commit 只写域标签圈定的脏实体超集（房间+相关用户等），不再全量序列化整个状态。
+// 人类/后台 commit 仍同步落盘（资金事件不进合并窗口）；beat 自动动作沿用 200ms 合并。
+// 分片 checkpoint 每 2 秒轮写 400 个实体兜底：即使某个 scope 漏圈实体，也会在一个
+// checkpoint 周期内补写（2000 用户+250 房间约 12 秒一轮）；正常关机全量写一遍。
+// 旧格式（app 单行）启动时自动迁移拆分，app 行保留为迁移时点快照（不再更新）；
+// 迁移失败回退旧全量写路径（legacyMode），不丢数据。回滚旧版前跑 export-legacy.mjs
+// 把 entities 导回 app 行。RIVER_PERSIST_LOG=1 可打印每次落库实体数/字节/耗时。
 let inactiveRooms = {};
-function load() {
-  const state = JSON.parse(db.prepare("SELECT value FROM app WHERE id=1").get()?.value || "null") || fresh();
+var legacyMode = false;
+var COLLECTIONS = { user: "users", room: "rooms", club: "clubs", message: "messages", session: "sessions", recent: "recent" };
+var dirty = null;
+function emptyDirty() { return { user: new Set(), room: new Set(), club: new Set(), message: new Set(), session: new Set(), recent: new Set(), meta: new Set(), sessionsUser: new Map(), full: false }; }
+dirty = emptyDirty();
+var entPut = db.prepare("INSERT OR REPLACE INTO entities (kind,id,owner,value) VALUES (?,?,?,?)");
+var entDel = db.prepare("DELETE FROM entities WHERE kind=? AND id=?");
+var metaPut = db.prepare("INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)");
+var persistLog = process.env.RIVER_PERSIST_LOG === "1";
+function entityOf(kind, id) {
+  if (kind === "room") return s.rooms[id] || inactiveRooms[id];
+  return s[COLLECTIONS[kind]]?.[id];
+}
+function writeEntity(kind, id, stats) {
+  const v = entityOf(kind, id);
+  if (v === void 0) { entDel.run(kind, id); return; }
+  const text2 = JSON.stringify(v);
+  entPut.run(kind, id, kind === "session" ? (v.user || "") : "", text2);
+  if (stats) { stats.n++; stats.bytes += text2.length; }
+}
+function writeMeta(key, stats) {
+  if (s[key] === void 0) { db.prepare("DELETE FROM meta WHERE key=?").run(key); return; }
+  const text2 = JSON.stringify(s[key]);
+  metaPut.run(key, text2);
+  if (stats) { stats.n++; stats.bytes += text2.length; }
+}
+function metaKeys() {
+  return Object.keys(s).filter((k) => !["users", "rooms", "clubs", "messages", "sessions", "recent"].includes(k));
+}
+function writeAllEntities(stats) {
+  db.exec("DELETE FROM entities; DELETE FROM meta;");
+  for (const [kind, coll] of Object.entries(COLLECTIONS))
+    for (const id of Object.keys(s[coll] || {})) writeEntity(kind, id, stats);
+  for (const id of Object.keys(inactiveRooms)) writeEntity("room", id, stats);
+  for (const k of metaKeys()) writeMeta(k, stats);
+  metaPut.run("__schema", "2");
+}
+function flushDirty() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = null;
+  const t0 = persistLog ? performance.now() : 0;
+  const stats = { n: 0, bytes: 0 };
+  if (legacyMode) {
+    const text2 = JSON.stringify({ ...s, rooms: { ...inactiveRooms, ...s.rooms } });
+    insert.run(text2);
+    stats.n = 1; stats.bytes = text2.length;
+  } else if (dirty.full) {
+    writeAllEntities(stats);
+  } else {
+    for (const kind of Object.keys(COLLECTIONS))
+      for (const id of dirty[kind]) writeEntity(kind, id, stats);
+    for (const [uid, keep] of dirty.sessionsUser) {
+      if (keep) db.prepare("DELETE FROM entities WHERE kind='session' AND owner=? AND id<>?").run(uid, keep);
+      else db.prepare("DELETE FROM entities WHERE kind='session' AND owner=?").run(uid);
+      // 保留的会话行本身也要写（可能是新建的）
+      if (keep) writeEntity("session", keep, stats);
+    }
+    for (const k of dirty.meta) writeMeta(k, stats);
+    writeMeta("revision", stats);
+  }
+  dirty = emptyDirty();
+  savePending = false;
+  if (persistLog) console.log("[persist] entities=" + stats.n + " bytes=" + stats.bytes + " ms=" + (performance.now() - t0).toFixed(1));
+}
+function markDirty(scope) {
+  if (!scope) { dirty.full = true; return; }
+  for (const kind of Object.keys(COLLECTIONS))
+    for (const id of scope[kind + "s"] || []) if (id) dirty[kind].add(String(id));
+  for (const k of scope.meta || []) dirty.meta.add(k);
+  if (scope.sessionsUser) dirty.sessionsUser.set(scope.sessionsUser, scope.keepSession || "");
+  if (scope.full) dirty.full = true;
+}
+function splitInactive(state) {
   inactiveRooms = {};
-  for (const [id, room] of Object.entries(state.rooms)) {
+  for (const [id, room] of Object.entries(state.rooms || {})) {
     if (!modes.includes(room.rules.mode)) {
       inactiveRooms[id] = room;
       delete state.rooms[id];
+    }
+  }
+  return state;
+}
+function load() {
+  if (!legacyMode) {
+    const metaRows = db.prepare("SELECT key,value FROM meta").all();
+    const hasSchema = metaRows.some((r) => r.key === "__schema");
+    if (hasSchema) {
+      const state = fresh();
+      for (const r of metaRows) if (r.key !== "__schema") state[r.key] = JSON.parse(r.value);
+      for (const coll of Object.values(COLLECTIONS)) state[coll] = {};
+      for (const r of db.prepare("SELECT kind,id,value FROM entities").all()) {
+        const coll = COLLECTIONS[r.kind];
+        if (coll) state[coll][r.id] = JSON.parse(r.value);
+      }
+      return splitInactive(state);
+    }
+  }
+  const state = JSON.parse(db.prepare("SELECT value FROM app WHERE id=1").get()?.value || "null") || fresh();
+  splitInactive(state);
+  if (!legacyMode) {
+    // 首次启动（旧库或新库）：迁移拆分。失败则回退旧全量写路径，app 行仍是权威数据。
+    try {
+      const keepS = typeof s !== "undefined" ? s : null;
+      s = state;
+      db.exec("BEGIN IMMEDIATE");
+      try { writeAllEntities(null); db.exec("COMMIT"); }
+      catch (e) { db.exec("ROLLBACK"); throw e; }
+      if (keepS) s = keepS;
+      console.log("[persist] 已迁移到增量落库（entities/meta），app 行保留为迁移时点快照");
+    } catch (e) {
+      legacyMode = true;
+      console.error("[persist] 迁移失败，回退旧全量落库：", e);
     }
   }
   return state;
@@ -2495,36 +2607,35 @@ var sessionsAge = 30 * 864e5;
 // 人类命令/登录/登出的 commit 仍同步写盘，且会顺带刷掉待写的 beat 状态。
 // 崩溃/断电时最多丢失最近 200ms 的 beat 动作（发牌/bot 动作/超时/结算），重启后 tick 会按
 // 旧状态重演：超时弃牌结果不变，但新发的牌与 bot 选择可能与崩溃前已看到的不同；
-// 结算的活跃度积分/通知因 app 状态一并回滚只会重演一次，不会重复入账。
-// 正常关机（SIGTERM/SIGINT）走 shutdown() 先 flush，不丢。
+// 结算的活跃度积分/通知因状态一并回滚只会重演一次，不会重复入账。
+// 正常关机（SIGTERM/SIGINT）走 shutdown() 全量写，不丢。
 var saveTimer = null;
 var savePending = false;
-function flushSave() {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = null;
-  insert.run(JSON.stringify({ ...s, rooms: { ...inactiveRooms, ...s.rooms } }));
-  savePending = false;
-}
-function save(defer = false) {
+function flushSave() { flushDirty(); }
+function save(defer = false, scope = null) {
   s.revision++;
+  markDirty(scope);
   if (!defer) {
-    flushSave();
+    flushDirty();
     return;
   }
   savePending = true;
   if (!saveTimer) {
-    // 固定窗口（不随后续 beat 顺延），保证待写状态最长只滞留 200ms。
     saveTimer = setTimeout(() => {
       saveTimer = null;
       try {
-        flushSave();
+        db.exec("BEGIN IMMEDIATE");
+        try { flushDirty(); db.exec("COMMIT"); }
+        catch (e) { db.exec("ROLLBACK"); throw e; }
       } catch (e) {
         console.error(e);
         savePending = true;
         saveTimer = setTimeout(() => {
           saveTimer = null;
           try {
-            flushSave();
+            db.exec("BEGIN IMMEDIATE");
+            try { flushDirty(); db.exec("COMMIT"); }
+            catch (e2) { db.exec("ROLLBACK"); throw e2; }
           } catch (e2) {
             console.error(e2);
           }
@@ -2534,6 +2645,33 @@ function save(defer = false) {
     }, 200);
     saveTimer.unref();
   }
+}
+// 分片 checkpoint：轮写全部实体，兜底 scope 漏圈与 commit 外的惰性变更（如 sess.seen）。
+var checkpointQueue = [];
+var checkpointTimer = setInterval(() => {
+  if (legacyMode) return;
+  try {
+    if (!checkpointQueue.length) {
+      for (const [kind, coll] of Object.entries(COLLECTIONS))
+        for (const id of Object.keys(s[coll] || {})) checkpointQueue.push([kind, id]);
+      for (const id of Object.keys(inactiveRooms)) checkpointQueue.push(["room", id]);
+      for (const k of metaKeys()) checkpointQueue.push(["meta", k]);
+    }
+    const slice = checkpointQueue.splice(0, 400);
+    if (!slice.length) return;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const [kind, id] of slice) kind === "meta" ? writeMeta(id, null) : writeEntity(kind, id, null);
+      db.exec("COMMIT");
+    } catch (e) { db.exec("ROLLBACK"); throw e; }
+  } catch (e) { console.error("[persist] checkpoint", e); }
+}, 2e3);
+checkpointTimer.unref();
+// 脏实体超集辅助：房间相关用户 = 战绩+座位+房主（结算/通知/退款只触及这些人）。
+function roomUserIds(r) {
+  if (!r) return [];
+  const ids = new Set([r.owner, ...Object.keys(r.scores || {}), ...(r.seats || []).map((p) => p.id)]);
+  return [...ids];
 }
 // revision 相关性：每次成功 commit 记录一条域标签（room/club/account/beat/auth/self/create），
 // sync 时若自客户端 revision 以来没有任何与该用户/当前 view 相关的标签，且距上次全量
@@ -2860,11 +2998,12 @@ function sseShutdown() {
   sseTickTimer = null;
   for (const conn of [...sseConns.values()]) sseClose(conn);
 }
-function commit(fn, deferSave = false) {
+function commit(fn, opts = false) {
+  const deferSave = opts === true || !!opts?.defer;
   db.exec("BEGIN IMMEDIATE");
   try {
     const result = fn();
-    save(deferSave);
+    save(deferSave, typeof opts?.scope === "function" ? opts.scope(result) : opts?.scope);
     db.exec("COMMIT");
     return result;
   } catch (e) {
@@ -2877,6 +3016,8 @@ function commit(fn, deferSave = false) {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
     savePending = false;
+    dirty = emptyDirty();
+    checkpointQueue = [];
     sseNotifyAll(); // PERF3：回滚后 revision 可能倒退，推全员 sync 强制全量校准
     throw e;
   }
@@ -2893,7 +3034,7 @@ var beat = setInterval(() => {
     try {
       commit(() => {
         for (const r of due) tick(s, r, archive, now);
-      }, true);
+      }, { defer: true, scope: () => ({ rooms: due.map((r) => r.id), users: due.flatMap((r) => roomUserIds(r)) }) });
       recordTag({ kind: "beat", rooms: due.map((r) => r.id) });
     } catch (e) {
       console.error(e);
@@ -3057,7 +3198,7 @@ async function api(req, res) {
       commit(() => {
         delete s.sessions[token];
         for (const k of crowd.keys()) if (k.startsWith(token + ".")) crowd.delete(k);
-      });
+      }, { scope: { sessions: [token] } });
       recordTag({ kind: "auth", actor });
     }
     cookie(res, "");
@@ -3103,7 +3244,7 @@ async function api(req, res) {
         for (const k of crowd.keys()) if (k.startsWith(previous + ".")) crowd.delete(k);
       }
       return session(s, u, label);
-    });
+    }, { scope: (newToken) => ({ users: [s.sessions[newToken]?.user], sessions: [newToken, previous], ...(cmd === "restore" ? { sessionsUser: s.sessions[newToken]?.user, keepSession: newToken } : {}) }) });
     created = true;
     sess = s.sessions[token];
     recordTag({ kind: "auth", actor: sess.user });
@@ -3183,13 +3324,50 @@ async function api(req, res) {
           };
         } else if (b.room) domain = { kind: "room", cmd, actor: user.id, target, room: b.room };
         else domain = { kind: "account", cmd, actor: user.id, target };
+        // SCALE1 脏实体超集（commit 后按现状态展开，另含操作前捕获的成员名单）：
+        // 房间命令=该房+战绩/座位/房主/操作者/目标用户；俱乐部=该会+全体成员
+        // （退出/移除另含俱乐部各房的申请列表）；账号=操作者+目标（profile 另含
+        // 其座位/战绩所在各房，dm 另含私聊记录，改密/撤销另清其他会话）。
+        const preClubMembers = cmd.startsWith("club") && s.clubs[b.club] ? [...s.clubs[b.club].members] : [];
+        const preRoomUsers = b.room && s.rooms[b.room] ? roomUserIds(s.rooms[b.room]) : [];
         result = commit(() => {
           const answer = command(user, token, client, cmd, b);
           const recent = s.recent[user.id] ??= [];
           recent.push(nonce);
           if (recent.length > 120) recent.shift();
           return answer;
-        });
+        }, { scope: (answer) => {
+          const base = { users: [user.id, target], recents: [user.id] };
+          if (cmd === "create") return { ...base, rooms: [answer] };
+          if (cmd === "favorite" || cmd === "handNote") return base;
+          if (cmd.startsWith("club")) {
+            const clubId = cmd === "clubNew" ? answer : b.club;
+            const members = s.clubs[clubId]?.members || [];
+            return {
+              ...base,
+              clubs: [clubId],
+              users: [...base.users, ...preClubMembers, ...members],
+              rooms: ["clubLeave", "clubRemove"].includes(cmd)
+                ? Object.values(s.rooms).filter((r) => r.rules.club === clubId).map((r) => r.id)
+                : []
+            };
+          }
+          if (b.room) return {
+            ...base,
+            rooms: [b.room],
+            users: [...base.users, ...preRoomUsers, ...roomUserIds(s.rooms[b.room])]
+          };
+          if (cmd === "profile") return {
+            ...base,
+            rooms: Object.values(s.rooms)
+              .filter((r) => !r.closed && (r.scores[user.id] || r.seats.some((x) => x.id === user.id)))
+              .map((r) => r.id)
+          };
+          if (cmd === "dm") return { ...base, messages: [chatKey(user.id, target)] };
+          if (cmd === "password" || cmd === "revoke")
+            return { ...base, sessionsUser: user.id, keepSession: token };
+          return base;
+        } });
         recordTag(domain);
       }
     }
@@ -3375,7 +3553,7 @@ async function adminApi(req, res) {
       u.disabled = disabled;
       if (disabled) for (const [k, v] of Object.entries(s.sessions)) if (v.user === u.id) delete s.sessions[k];
       adminAudit(disabled ? "userDisable" : "userEnable", u.id, { name: u.name });
-    });
+    }, { scope: { users: [u.id], meta: ["adminAudit"], ...(disabled ? { sessionsUser: u.id } : {}) } });
     recordTag({ kind: "auth", actor: u.id });
     result = adminUserView(u);
   } else if (action === "userWallet") {
@@ -3387,7 +3565,7 @@ async function adminApi(req, res) {
     commit(() => {
       entry(u, coin, b.delta, note);
       adminAudit("userWallet", u.id, { name: u.name, coin, delta: b.delta, note });
-    });
+    }, { scope: { users: [u.id], meta: ["adminAudit"] } });
     recordTag({ kind: "account", cmd: "profile", actor: u.id });
     result = adminUserView(u);
   } else if (action === "rooms") {
@@ -3411,7 +3589,7 @@ async function adminApi(req, res) {
         r.lastAuto = now;
       }
       adminAudit(r.paused ? "roomPause" : "roomResume", r.id, { name: r.name });
-    });
+    }, { scope: { rooms: [r.id], meta: ["adminAudit"] } });
     recordTag({ kind: "room", cmd: "pause", room: r.id });
     result = adminRoomView(r);
   } else if (action === "roomClose") {
@@ -3427,7 +3605,7 @@ async function adminApi(req, res) {
       }
       closeRoom(s, r, now);
       adminAudit("roomClose", r.id, { name: r.name, stopAfterHand: !!r.stop, closed: !!r.closed });
-    });
+    }, { scope: () => ({ rooms: [r.id], users: roomUserIds(r), meta: ["adminAudit"] }) });
     recordTag({ kind: "room", cmd: "close", room: r.id });
     result = adminRoomView(r);
   } else if (action === "clubs") {
@@ -3540,7 +3718,7 @@ async function adminApi(req, res) {
         name: s.users[uid]?.name || score.name || "", room: r.id, roomName: r.name,
         amount, debtBefore: current, debtAfter: score.insuranceDebt, note
       });
-    });
+    }, { scope: { rooms: [r.id], meta: ["adminAudit", "insuranceDebtStats"] } });
     recordTag({ kind: "room", cmd: "debtSettle", room: r.id, actor: uid });
     result = {
       id: uid, room: r.id, kind, amount,
@@ -3634,7 +3812,7 @@ async function adminApi(req, res) {
       adminAudit(action, "insurance", {
         before: { odds: before.odds, cap: before.cap }, after: { odds, cap }
       });
-    });
+    }, { scope: { meta: ["adminAudit", "insuranceConfig"] } });
     result = { config: insuranceConfig() };
   } else if (action === "insuranceToggle") {
     const enabled = !!b.enabled;
@@ -3642,7 +3820,7 @@ async function adminApi(req, res) {
       const cfg = s.insuranceConfig ??= {};
       cfg.enabled = enabled;
       adminAudit(enabled ? "insuranceEnable" : "insuranceDisable", "insurance", { enabled });
-    });
+    }, { scope: { meta: ["adminAudit", "insuranceConfig"] } });
     result = { config: insuranceConfig() };
   } else if (action === "audit") {
     result = { audit: (s.adminAudit || []).slice(0, 200) };
@@ -3760,8 +3938,15 @@ function shutdown() {
   server.close();
   onLan?.close();
   clearInterval(beat);
+  clearInterval(checkpointTimer);
   try {
-    if (savePending) flushSave();
+    // 正常关机全量写一遍：兜底 scope 漏圈与 checkpoint 未轮到的实体。
+    if (legacyMode) flushSave();
+    else {
+      db.exec("BEGIN IMMEDIATE");
+      try { writeAllEntities(null); db.exec("COMMIT"); }
+      catch (e) { db.exec("ROLLBACK"); throw e; }
+    }
   } catch (e) {
     console.error(e);
   }
