@@ -2673,6 +2673,119 @@ function roomUserIds(r) {
   const ids = new Set([r.owner, ...Object.keys(r.scores || {}), ...(r.seats || []).map((p) => p.id)]);
   return [...ids];
 }
+// SCALE2 快照缓存：同桌玩家快照的公共部分按房间版本缓存为 JSON 片段，
+// 私有部分（自己底牌/choices/保险报价归属/me/peeked/admin）逐人拼装，绝不进共享缓存。
+// 失效靠 recordTag 的域标签驱动版本计数器（room/club/user/social/lobby/people）；
+// 判定不了的标签全清。RIVER_SNAP_CACHE=0 关闭（回退 perf17 逐人构建），
+// RIVER_SNAP_LOG=1 每 10 秒打印命中率。快照字段与 perf17 逐字段一致。
+var snapCacheOn = process.env.RIVER_SNAP_CACHE !== "0";
+var snapRoomVer = new Map(), snapClubVer = new Map(), snapUserVer = new Map(), snapSocialVer = new Map();
+var snapLobbyVer = 0, snapClubGen = 0, snapPeopleGen = 0, snapGen = 0;
+var snapFrag = new Map(), snapFragBytes = 0;
+var snapHandCache = new Map();
+var snapPresence = new Map(); // roomId -> { at, ids:Set, list:[client] }，500ms TTL
+var snapOnlineCache = { at: 0, ids: [] };
+var snapStats = { snapshots: 0, hits: 0, misses: 0, fallbacks: 0 };
+const SNAP_FRAG_MAX = 6000, SNAP_FRAG_BYTES_MAX = 48 * 1024 * 1024, SNAP_HAND_MAX = 1024;
+function snapClearAll() {
+  snapGen++;
+  snapFrag.clear(); snapFragBytes = 0; snapHandCache.clear(); snapPresence.clear();
+  snapOnlineCache = { at: 0, ids: [] };
+}
+function snapFragGet(key, build) {
+  const hit = snapFrag.get(key);
+  if (hit !== undefined) {
+    snapStats.hits++;
+    snapFrag.delete(key); snapFrag.set(key, hit); // LRU 刷新
+    return hit;
+  }
+  snapStats.misses++;
+  const value = build();
+  snapFrag.set(key, value);
+  snapFragBytes += value.length;
+  while (snapFrag.size > SNAP_FRAG_MAX || snapFragBytes > SNAP_FRAG_BYTES_MAX) {
+    const oldest = snapFrag.keys().next().value;
+    if (oldest === undefined) break;
+    snapFragBytes -= snapFrag.get(oldest).length;
+    snapFrag.delete(oldest);
+  }
+  return value;
+}
+var snapVerOf = (map, id) => map.get(id) || 0;
+function snapBump(tag) {
+  if (!snapCacheOn) return;
+  const bump = (map, id) => { if (id) map.set(id, (map.get(id) || 0) + 1); };
+  const bumpRoomUsers = (roomId) => {
+    const r = s.rooms[roomId];
+    if (r) for (const uid of roomUserIds(r)) bump(snapUserVer, uid);
+  };
+  switch (tag.kind) {
+    case "room": {
+      bump(snapRoomVer, tag.room);
+      // chat/show 类只改本桌公共状态，不动其他人的 me；peek 扣操作者道具、exit 改座位/战绩。
+      if (!["chat", "show", "showCard"].includes(tag.cmd)) bumpRoomUsers(tag.room);
+      bump(snapUserVer, tag.actor); bump(snapUserVer, tag.target);
+      if (!["chat", "peek", "show", "showCard", "exit", "hide"].includes(tag.cmd)) snapLobbyVer++;
+      break;
+    }
+    case "beat":
+      for (const roomId of tag.rooms || []) { bump(snapRoomVer, roomId); bumpRoomUsers(roomId); }
+      snapLobbyVer++;
+      break;
+    case "club": {
+      bump(snapClubVer, tag.club);
+      bump(snapUserVer, tag.actor); bump(snapUserVer, tag.target);
+      bump(snapSocialVer, tag.actor); bump(snapSocialVer, tag.target);
+      for (const uid of tag.users || []) { bump(snapUserVer, uid); bump(snapSocialVer, uid); }
+      if (tag.cmd !== "clubTalk") {
+        snapClubGen++;
+        const c = s.clubs[tag.club];
+        if (c) for (const uid of c.members) { bump(snapUserVer, uid); bump(snapSocialVer, uid); }
+        // 俱乐部管理员/成员变化影响该会各桌的 admin/requests/listed。
+        for (const r of Object.values(s.rooms)) if (r.rules.club === tag.club) bump(snapRoomVer, r.id);
+        snapLobbyVer++;
+      }
+      break;
+    }
+    case "create": {
+      snapLobbyVer++;
+      bump(snapUserVer, tag.actor); bump(snapSocialVer, tag.actor);
+      if (tag.club) {
+        bump(snapClubVer, tag.club);
+        const c = s.clubs[tag.club];
+        if (c) for (const uid of c.members) bump(snapUserVer, uid);
+      }
+      break;
+    }
+    case "account":
+      bump(snapUserVer, tag.actor); bump(snapUserVer, tag.target);
+      bump(snapSocialVer, tag.actor); bump(snapSocialVer, tag.target);
+      if (tag.cmd === "profile") {
+        // 昵称/头像嵌在俱乐部消息、牌桌聊天、申请列表等历史片段里，逐处失效易漏；
+        // 改资料是低频操作，直接全清片段缓存（版本计数保留）。
+        snapPeopleGen++; snapLobbyVer++;
+        snapClearAll();
+      }
+      break;
+    case "auth":
+    case "self":
+      bump(snapUserVer, tag.actor); bump(snapSocialVer, tag.actor);
+      break;
+    default:
+      snapClearAll();
+  }
+}
+if (process.env.RIVER_SNAP_LOG === "1") {
+  const snapLogTimer = setInterval(() => {
+    const total = snapStats.hits + snapStats.misses;
+    console.log("[snap-cache] snapshots=" + snapStats.snapshots +
+      " fragHits=" + snapStats.hits + " fragMisses=" + snapStats.misses +
+      " hitRate=" + (total ? (100 * snapStats.hits / total).toFixed(1) + "%" : "-") +
+      " frags=" + snapFrag.size + " fragMB=" + (snapFragBytes / 1048576).toFixed(1) +
+      " hands=" + snapHandCache.size + " fallbacks=" + snapStats.fallbacks);
+  }, 1e4);
+  snapLogTimer.unref();
+}
 // revision 相关性：每次成功 commit 记录一条域标签（room/club/account/beat/auth/self/create），
 // sync 时若自客户端 revision 以来没有任何与该用户/当前 view 相关的标签，且距上次全量
 // 快照不足 4 秒、view 未切换，则回 { ok, time } 不下发全量。协议不变，客户端继续上报旧
@@ -2682,6 +2795,7 @@ var commitTags = [];
 var commitGen = 0;
 function recordTag(tag) {
   tag.rev = s.revision;
+  snapBump(tag); // SCALE2 快照缓存失效
   commitTags.push(tag);
   if (commitTags.length > 512) commitTags.splice(0, commitTags.length - 512);
   sseNotify(tag); // PERF3：commit 成功后的统一推送钩子（beat/人类命令/登录/登出都经此）
@@ -3013,6 +3127,7 @@ function commit(fn, opts = false) {
     // 待写的 beat 状态已随回滚丢弃，tick 会按回滚后的状态重演。
     commitTags = [];
     commitGen++;
+    snapClearAll(); // SCALE2 回滚后状态重载，快照缓存全清
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
     savePending = false;
@@ -3096,6 +3211,212 @@ function snapshot(u, client) {
     snippets: []
   };
 }
+// SCALE2 快照 JSON 片段拼装：公共片段走 snapFragGet 缓存，私有部分逐人现算。
+// 字段与 snapshot() 逐字段一致（顺序相同）；presence/online 有 500ms TTL 陈旧，
+// 与既有 sync 短路 4 秒陈旧兜底同量级。底牌/choices/canChoose/hiddenBoard/peeked/
+// admin/me 永远逐人计算，不进共享缓存。
+var snapPresenceAll = { at: 0, byRoom: new Map(), onlineIds: [] };
+function snapPresenceRefresh() {
+  const now = Date.now();
+  if (now - snapPresenceAll.at < 500) return snapPresenceAll;
+  const byRoom = new Map(), onlineIds = [], onlineSeen = new Set();
+  for (const p of crowd.values()) {
+    if (now - p.last < 24e3 && !onlineSeen.has(p.id)) { onlineSeen.add(p.id); onlineIds.push(p.id); }
+    if (p.room && now - p.last < 3e4) {
+      let entry = byRoom.get(p.room);
+      if (!entry) byRoom.set(p.room, entry = { ids: new Set(), list: [] });
+      if (!entry.ids.has(p.id)) { entry.ids.add(p.id); entry.list.push(p); }
+    }
+  }
+  snapPresenceAll = { at: now, byRoom, onlineIds };
+  return snapPresenceAll;
+}
+var snapBlocksKey = (u) => {
+  if (!u.blocks.length) return "0";
+  let hash = 0;
+  const joined = u.blocks.join(",");
+  for (let i = 0; i < joined.length; i++) hash = (hash * 31 + joined.charCodeAt(i)) | 0;
+  return "b" + hash + "_" + u.blocks.length;
+};
+function snapProfileJson(id) {
+  return snapFragGet("p:" + snapGen + ":" + id + ":" + snapVerOf(snapUserVer, id),
+    () => JSON.stringify(profile(s.users[id])));
+}
+function snapWatchingCount(r, pres) {
+  let count = 0;
+  for (const p of pres.list) if (!seatOf(r, p.id) && s.users[p.id]) count++;
+  return count;
+}
+// infoRoom 的共享前缀（不含闭合括号）：joined/net/hands/watching 逐人追加。
+function snapInfoPrefix(r, id, watching) {
+  const base = snapFragGet(
+    "ir:" + snapGen + ":" + r.id + ":" + snapVerOf(snapRoomVer, r.id) + ":" + snapVerOf(snapUserVer, r.owner),
+    () => JSON.stringify({
+      name: r.name, owner: r.owner, ownerName: s.users[r.owner]?.name || "",
+      rules: r.rules, created: r.created, started: r.started, closed: r.closed,
+      no: r.no, paused: r.paused, totalPot: r.totalPot, id: r.id,
+      count: r.seats.length, waiting: !r.started
+    }).slice(0, -1));
+  return base + ',"joined":' + !!seatOf(r, id) +
+    ',"net":' + (r.scores[id]?.net || 0) +
+    ',"hands":' + (r.scores[id]?.hands || 0) +
+    ',"watching":' + watching;
+}
+function snapVisiblePlayerJson(h, p, viewer, now) {
+  const own = p.id === viewer;
+  const allCards = own && (!h.rules.delayHole || h.street !== 0 || h.turn === viewer || h.acted[viewer] != null || !!h.end || now >= h.when + 4e3);
+  const publicAll = p.show;
+  const shown = p.revealedCards || [];
+  return JSON.stringify({
+    ...p,
+    hole: allCards || publicAll ? p.hole : p.hole.map((code, index) => shown.includes(index) ? code : ""),
+    bestCards: allCards || publicAll ? p.bestCards : [],
+    currentRank: (allCards || publicAll) && own && !p.folded && !p.nameOfHand ? currentRank(h, p) : "",
+    nameOfHand: allCards || publicAll ? p.nameOfHand : ""
+  });
+}
+function snapHandJson(r, viewer) {
+  const h = r.hand, roomVer = snapVerOf(snapRoomVer, r.id);
+  const key = r.id + ":" + roomVer + ":" + snapGen;
+  let sk = snapHandCache.get(key);
+  if (sk) { snapStats.hits++; snapHandCache.delete(key); snapHandCache.set(key, sk); }
+  else {
+    snapStats.misses++;
+    const ended = !!h.end;
+    // 公共骨架以 viewer="" 构建：所有人底牌按公开规则（show/revealed）下发，
+    // choices/canChoose/hiddenBoard 在骨架中为空，拼装时逐人现算。
+    const view = ended ? history(h, r, "", true) : visible(h, "");
+    const midObj = {
+      dealer: view.dealer, turn: view.turn, deadline: view.deadline, pot: view.pot,
+      boards: view.boards, moves: view.moves, pots: view.pots, bb: view.bb,
+      note: view.note, showdown: view.showdown, revealUntil: view.revealUntil
+    };
+    sk = {
+      ended,
+      pre: JSON.stringify({ id: view.id, no: view.no, when: view.when, end: view.end, street: view.street }).slice(0, -1) + ',"players":[',
+      frags: view.players.map((p) => JSON.stringify(p)),
+      playerIds: view.players.map((p) => p.id),
+      mid: "," + JSON.stringify(midObj).slice(1, -1),
+      insSummary: view.insuranceSummary !== undefined ? JSON.stringify(view.insuranceSummary) : undefined,
+      insLog: view.insuranceLog !== undefined ? JSON.stringify(view.insuranceLog) : undefined,
+      extra: ended ? "," + JSON.stringify({
+        room: view.room, title: view.title, club: view.club, mode: view.mode,
+        sb: view.sb, ante: view.ante, seats: view.seats
+      }).slice(1, -1) : ""
+    };
+    snapHandCache.set(key, sk);
+    while (snapHandCache.size > SNAP_HAND_MAX) snapHandCache.delete(snapHandCache.keys().next().value);
+  }
+  const frags = sk.frags.slice();
+  const ownIdx = sk.playerIds.indexOf(viewer);
+  if (ownIdx >= 0)
+    frags[ownIdx] = snapVisiblePlayerJson(h, h.players[ownIdx], viewer, r.paused ? r.pauseAt : Date.now());
+  let out = sk.pre + frags.join(",") + "]" + sk.mid;
+  if (h.runout) out += ',"runout":' + JSON.stringify({ voting: !!h.runout.pending, canChoose: h.runout.pending?.includes(viewer) ?? false });
+  if (h.turn && h.turn === viewer && !h.insuranceOffer) out += ',"choices":' + JSON.stringify(choices(h, viewer));
+  if (sk.insSummary !== undefined) out += ',"insuranceSummary":' + sk.insSummary;
+  if (sk.insLog !== undefined) out += ',"insuranceLog":' + sk.insLog;
+  if (h.peeked.includes(viewer) && h.end) out += ',"hiddenBoard":' + JSON.stringify(h.hiddenBoard);
+  out += sk.extra;
+  if (sk.ended) out += ',"buy":' + (r.scores[viewer]?.buy || 0);
+  return out + "}";
+}
+function snapTableJson(r, u, presAll) {
+  const id = u.id, roomVer = snapVerOf(snapRoomVer, r.id);
+  const admin = isAdmin(s, r, id);
+  const pres = presAll.byRoom.get(r.id) || { ids: new Set(), list: [] };
+  const watching = snapWatchingCount(r, pres);
+  const seats = r.seats.map((p, i) =>
+    snapFragGet("seat:" + snapGen + ":" + r.id + ":" + roomVer + ":" + i, () => JSON.stringify(p)).slice(0, -1) +
+    ',"away":' + (!p.bot && !pres.ids.has(p.id)) + "}").join(",");
+  const requests = admin
+    ? snapFragGet("req:" + snapGen + ":" + r.id + ":" + roomVer, () => JSON.stringify(r.requests))
+    : JSON.stringify(r.requests.filter((q) => q.player.id === id));
+  const watchers = pres.list.filter((p) => !seatOf(r, p.id) && s.users[p.id]).map((p) => snapProfileJson(p.id)).join(",");
+  const scores = snapFragGet("scores:" + snapGen + ":" + r.id + ":" + roomVer,
+    () => JSON.stringify(Object.values(r.scores)));
+  const chat = snapFragGet("chat:" + snapGen + ":" + r.id + ":" + roomVer + ":" + snapBlocksKey(u), () => {
+    const chatList = r.chat.filter((m) => !u.blocks.includes(m.from.id));
+    const notice = chatList.find((m) => m.kind === "notice");
+    const recentChat = chatList.length <= 30 ? chatList : chatList.slice(-30);
+    return JSON.stringify(notice && !recentChat.includes(notice) ? [notice, ...recentChat] : recentChat);
+  });
+  let out = snapInfoPrefix(r, id, watching) +
+    ',"seats":[' + seats + '],"requests":' + requests +
+    ',"watchers":[' + watchers + '],"completed":' + r.logs.length +
+    ',"pauseAt":' + (r.paused ? r.pauseAt : 0) +
+    ',"pausedFor":' + (r.pausedFor || 0) +
+    ',"scores":' + scores;
+  if (r.hand) out += ',"hand":' + snapHandJson(r, id);
+  out += ',"chat":' + chat +
+    ',"next":' + JSON.stringify(r.next) +
+    ',"deadline":' + JSON.stringify(r.deadline) +
+    ',"stop":' + JSON.stringify(r.stop) +
+    ',"pool":' + JSON.stringify(r.pool) +
+    ',"note":' + JSON.stringify(r.note) +
+    ',"level":' + JSON.stringify(r.level) +
+    ',"admin":' + admin +
+    ',"opened":' + (!!r.hand && !r.hand.end);
+  if (r.hand?.insuranceOffer)
+    out += ',"insurance":' + snapFragGet("ins:" + snapGen + ":" + r.id + ":" + roomVer,
+      () => JSON.stringify(r.hand.insuranceOffer));
+  out += ',"insuranceV":2,"peeked":' + !!r.hand?.peeked.includes(id) + "}";
+  return out;
+}
+function snapshotJson(u, client) {
+  snapStats.snapshots++;
+  const id = u.id, presAll = snapPresenceRefresh();
+  const home = Object.values(s.rooms).filter((r2) => listed(s, r2, id) || r2.scores[id]).sort((a, b) => b.created - a.created);
+  const current = s.rooms[client.room];
+  const atTable = !!(current && listed(s, current, id));
+  const infoItem = (r) => snapInfoPrefix(r, id,
+    snapWatchingCount(r, presAll.byRoom.get(r.id) || { ids: new Set(), list: [] })) + "}";
+  const rooms = atTable ? "[" + infoItem(current) + "]" : "[" + home.map(infoItem).join(",") + "]";
+  const myClubs = Object.values(s.clubs).filter((c) => c.members.includes(id));
+  const clubs = "[" + myClubs.map((c) => {
+    const admin = c.owner === id || c.admins.includes(id);
+    return snapFragGet(
+      "club:" + snapGen + ":" + c.id + ":" + snapVerOf(snapClubVer, c.id) + ":" + (admin ? 1 : 0) +
+      ":" + (atTable ? 1 : 0) + ":" + snapBlocksKey(u),
+      () => {
+        const messages = c.messages.filter((m) => !u.blocks.includes(m.from.id));
+        return JSON.stringify({
+          ...c,
+          requests: admin ? c.requests : [],
+          blocked: admin ? c.blocked : [],
+          email: admin ? c.email : "",
+          messages: atTable ? messages.slice(-20) : messages
+        });
+      });
+  }).join(",") + "]";
+  const visible2 = new Set([
+    ...u.friends, ...u.requests, ...u.blocks, ...Object.keys(u.notes),
+    ...myClubs.flatMap((c) => [...c.members, ...c.requests, ...c.blocked]),
+    ...home.map((r2) => r2.owner)
+  ]);
+  if (atTable) for (const p of current.seats) visible2.add(p.id);
+  const people = "[" + [...visible2]
+    .filter((p) => p !== id && Object.hasOwn(s.users, p))
+    .map((p) => snapProfileJson(p)).join(",") + "]";
+  const me = snapFragGet("me:" + snapGen + ":" + id + ":" + snapVerOf(snapUserVer, id) + ":" + (atTable ? 1 : 0), () => {
+    const m = publicMe(u);
+    if (atTable) { m.ledger = m.ledger.slice(0, 30); m.notices = m.notices.slice(0, 30); }
+    return JSON.stringify(m);
+  });
+  const bucket = Math.floor(Date.now() / 500);
+  const online = snapFragGet(
+    "online:" + snapGen + ":" + id + ":" + snapVerOf(snapSocialVer, id) + ":" + snapClubGen +
+    ":" + snapLobbyVer + ":" + (atTable ? snapVerOf(snapRoomVer, current.id) : 0) + ":" + bucket,
+    () => JSON.stringify(presAll.onlineIds.filter((pid) => visible2.has(pid))));
+  let out = '{"me":' + me;
+  if (inviteOrigin !== undefined) out += ',"inviteOrigin":' + JSON.stringify(inviteOrigin);
+  out += ',"revision":' + s.revision +
+    ',"rooms":' + rooms + ',"clubs":' + clubs + ',"people":' + people;
+  if (atTable) out += ',"table":' + snapTableJson(current, u, presAll);
+  out += ',"time":' + Date.now() + ',"day":' + JSON.stringify(dayKey()) +
+    ',"online":' + online + ',"snippets":[]}';
+  return out;
+}
 function lookupHistory(u, query) {
   const id = u.id, list = [];
   const allowed = Object.values(s.rooms).filter(
@@ -3150,7 +3471,9 @@ function cookie(res, token) {
   );
 }
 function send(res, obj, code2 = 200) {
-  const data = JSON.stringify(obj);
+  sendRaw(res, JSON.stringify(obj), code2);
+}
+function sendRaw(res, data, code2 = 200) {
   res.statusCode = code2;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
@@ -3372,11 +3695,23 @@ async function api(req, res) {
       }
     }
   }
-  const state = snapshot(user, client);
   client.sentView = client.room;
   client.gen = commitGen;
   client.lastFull = now;
-  send(res, { ok: true, state, result, recovery });
+  if (snapCacheOn) {
+    try {
+      const stateJson = snapshotJson(user, client);
+      let data = '{"ok":true,"state":' + stateJson;
+      if (result !== undefined) data += ',"result":' + JSON.stringify(result);
+      if (recovery !== undefined) data += ',"recovery":' + JSON.stringify(recovery);
+      sendRaw(res, data + "}");
+      return;
+    } catch (e) {
+      snapStats.fallbacks++;
+      console.error("[snap-cache] fallback to uncached snapshot", e);
+    }
+  }
+  send(res, { ok: true, state: snapshot(user, client), result, recovery });
 }
 // ---- Admin backend (/admin.html + POST /admin/api) ----
 // Auth: RIVER_ADMIN_TOKEN env var, sent as x-admin-token header, compared in
