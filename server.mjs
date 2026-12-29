@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
+import { gzip, gzipSync } from "node:zlib";
 import { botPlayer, decideBotAction } from "./bot.mjs";
 
 // server/common.ts
@@ -469,7 +469,7 @@ function runout(h, at) {
   const need = count === 0 ? 8 : count === 3 ? 4 : 2;
   const twice = h.rules.twice && h.shoe.length >= need * 2;
   if (twice) {
-    const pending = alive.filter((p) => p.stack === 0 && !p.bot).map((p) => p.id);
+    const pending = alive.filter((p) => !p.bot).map((p) => p.id);
     if (pending.length) {
       h.runout = { pending };
       h.deadline = at + RUNOUT_VOTE_MS;
@@ -506,37 +506,255 @@ function stepRunout(h, at) {
   }
   if (!offerInsurance(h, at)) h.deadline = at + RUNOUT_STEP_MS;
 }
+// Insurance odds table (outs -> odds), per the classic live-game schedule.
+// Premium = ceil(cover / odds(selected outs)). More than 15 outs is capped.
+// Defaults below; the admin insurance page (/insurance.html) can edit the
+// table and the global on/off switch, persisted in s.insuranceConfig via
+// commit(). Each offer snapshots the table in force at quote time and the
+// purchase is priced from that snapshot (quote locking), so editing the
+// table never reprices an offer already on screen.
+const INSURANCE_ODDS_DEFAULT = [30, 16, 10, 8, 6, 5, 4, 3.5, 3, 2.5, 2.2, 2, 1.8, 1.6, 1.4];
+const INSURANCE_ODDS_CAP_DEFAULT = 1.4;
+function validOddsTable(odds, cap) {
+  return Array.isArray(odds) && odds.length === 15 &&
+    odds.every((x) => typeof x === "number" && Number.isFinite(x) && x > 0 && x <= 1000) &&
+    odds.every((x, i) => i === 0 || x <= odds[i - 1]) &&
+    typeof cap === "number" && Number.isFinite(cap) && cap > 0 && cap <= odds[14];
+}
+function insuranceConfig() {
+  const c = typeof s !== "undefined" ? s?.insuranceConfig : null;
+  const ok = c && validOddsTable(c.odds, c.cap);
+  return {
+    enabled: !c || c.enabled !== false,
+    odds: ok ? c.odds.slice() : INSURANCE_ODDS_DEFAULT.slice(),
+    cap: ok ? c.cap : INSURANCE_ODDS_CAP_DEFAULT,
+    custom: !!ok
+  };
+}
+// table is the 15-entry odds list (index 0 = 1 out); omit for current config.
+function insuranceOdds(outs, table, cap) {
+  const t = table || insuranceConfig().odds;
+  const c = cap ?? insuranceConfig().cap;
+  return outs > 15 ? c : t[outs - 1];
+}
+// Full insurance process log, archived with the hand (SQLite hands table,
+// JSON value) for backend review: offer / buy / decline / cancel / settle /
+// summary events. Outs are computed from shown cards only; folded hole
+// cards are never recorded here.
+function insuranceLog(h, event) {
+  (h.insuranceLog ??= []).push(event);
+}
+function insuranceSummary(h) {
+  const board = h.boards[0];
+  const byPlayer = {};
+  for (const bet of h.insuranceBets || []) {
+    const dealt = board[bet.street] || null;
+    const hit = !!dealt && bet.outs.includes(dealt);
+    const payout = hit ? bet.cover : 0;
+    const net = dealt ? payout - bet.premium : 0;
+    const row = byPlayer[bet.id] ??= {
+      id: bet.id,
+      name: h.players.find((p) => p.id === bet.id)?.name || "",
+      bets: [], premium: 0, payout: 0, net: 0, debtRemaining: 0
+    };
+    row.bets.push({
+      street: bet.street, outCards: bet.outs.slice(), outs: bet.outs.length,
+      cover: bet.cover, premium: bet.premium, dealtCard: dealt, hit,
+      payout, net, void: !dealt,
+      premiumPaidFrom: bet.premiumPaidFrom || "debt",
+      premiumPaidStack: bet.premiumPaidStack || 0,
+      premiumDebt: bet.premiumDebt ?? bet.premium,
+      debtCollected: bet.debtCollected || 0,
+      debtRemaining: bet.debtRemaining || 0
+    });
+    if (dealt) { row.premium += bet.premium; row.payout += payout; row.net += net; row.debtRemaining += bet.debtRemaining || 0; }
+  }
+  return Object.values(byPlayer);
+}
+// Collect remaining premium debt from a stack that grew after settle()
+// (special-mode bonuses in complete()); reduces per-bet debtRemaining in
+// order so insuranceSummary stays accurate. Returns amount collected.
+function collectInsuranceDebt(h, id, available) {
+  let left = Math.max(0, available);
+  let collected = 0;
+  for (const bet of h.insuranceBets || []) {
+    if (!left) break;
+    if (bet.id !== id || !bet.debtRemaining) continue;
+    const take = Math.min(left, bet.debtRemaining);
+    bet.debtRemaining -= take;
+    bet.debtCollected = (bet.debtCollected || 0) + take;
+    left -= take;
+    collected += take;
+  }
+  return collected;
+}
 function offerInsurance(h, at) {
   const board = h.boards[0];
-  if (board.length !== 4 || !h.rules.insurance || h.insuredAsked || h.rules.twice) return false;
+  // Offered during an all-in runout after the flop (before the turn) and
+  // after the turn (before the river), judged fresh each street: buying on
+  // the flop does not skip the turn. If the flop buyer still leads the
+  // largest pot on the turn they may continue (outs recalculated, premium
+  // repriced by the new outs count); if they were overtaken, the new leader
+  // is offered river insurance instead. Insurance covers only the next
+  // card dealt each street.
+  if ((board.length !== 3 && board.length !== 4) || !h.rules.insurance || h.rules.twice) return false;
+  if (!insuranceConfig().enabled) return false; // global admin switch
+  if (h.rules.mode === "sng") return false;
+  if (h.insuranceOffer || h.insuranceAskedFor === board.length) return false;
   const alive = h.players.filter((p) => !p.folded);
-  const v = variant(h.rules);
-  if (alive.length === 2) {
-    h.insuredAsked = true;
-    const sorted = alive.slice().sort((a2, b2) => best(b2.hole, board, v).value - best(a2.hole, board, v).value);
-    const [a, b] = sorted;
-    if (best(a.hole, board, v).value > best(b.hole, board, v).value) {
-      const seen = [...a.hole, ...b.hole, ...board];
-      const unseen = deck(v).filter((c) => !seen.includes(c));
-      const outs = unseen.filter(
-        (c) => best(a.hole, [...board, c], v).value < best(b.hole, [...board, c], v).value
-      ).length;
-      const cover = Math.min(a.spent, b.spent);
-      const premium = Math.ceil(cover * outs / unseen.length * 1.03);
-      if (outs && cover > premium) {
-        h.insuranceOffer = { id: a.id, premium, cover, outs, unknown: unseen.length };
-        h.deadline = at + 15e3;
-        h.turn = a.id;
-        return true;
-      }
-    }
+  if (alive.length < 2) return false;
+  h.insuranceAskedFor = board.length;
+  // Largest pot layer by spent tiers, mirroring settle(): refund layers
+  // (single payer, or no live payer) are not pots. Ties go to the lower
+  // layer (main pot first). Only players eligible for that layer can buy;
+  // a short stack outside the largest pot has no purchase right.
+  let previous = 0, largest = null;
+  for (const layer of [...new Set(h.players.map((p) => p.spent))].filter(Boolean).sort((a, b) => a - b)) {
+    const payers = h.players.filter((p) => p.spent >= layer);
+    const amount = (layer - previous) * payers.length;
+    previous = layer;
+    const live = payers.filter((p) => !p.folded);
+    if (payers.length === 1 || !live.length) continue;
+    if (!largest || amount > largest.amount) largest = { amount, eligible: live };
   }
-  return false;
+  if (!largest || largest.amount <= 0) return false;
+  const v = variant(h.rules);
+  const values = largest.eligible.map((p) => ({ p, value: best(p.hole, board, v).value }));
+  const top = Math.max(...values.map((x) => x.value));
+  const leaders = values.filter((x) => x.value === top);
+  // Tied leaders (same hand strength) cannot buy, even with a redraw edge.
+  if (leaders.length !== 1) return false;
+  const a = leaders[0].p;
+  if (a.bot) return false;
+  // Unknown cards exclude the board and every live player's hole cards
+  // (shown at runout); folded hole cards stay unknown so nothing leaks.
+  const seen = [...board, ...alive.flatMap((p) => p.hole)];
+  const unseen = deck(v).filter((c) => !seen.includes(c));
+  const others = alive.filter((p) => p.id !== a.id);
+  const outCards = unseen.filter((c) => {
+    const mine = best(a.hole, [...board, c], v).value;
+    return others.some((p) => best(p.hole, [...board, c], v).value > mine);
+  });
+  if (!outCards.length) return false;
+  const maxCover = largest.amount;
+  // Previous-street context for the panel: who was offered/bought last
+  // street, how many outs there were, and whether bought outs hit.
+  const prev = h.insuranceLastOffer || null;
+  const prevBets = (h.insuranceBets || []).filter((b) => b.street === board.length - 1);
+  const prevDealt = board[board.length - 1];
+  const prevHit = prevBets.some((b) => b.outs.includes(prevDealt));
+  const cfg = insuranceConfig();
+  h.insuranceOffer = {
+    id: a.id,
+    // Legacy fields for older clients: full-pot cover, all outs.
+    premium: Math.ceil(maxCover / insuranceOdds(outCards.length, cfg.odds, cfg.cap)),
+    cover: maxCover,
+    maxCover,
+    outs: outCards.length,
+    outCards,
+    unknown: unseen.length,
+    street: board.length,
+    // Quote-locked odds snapshot ([0, ...table] for panel indexing);
+    // insure() prices from this snapshot, not the live config.
+    odds: [0, ...cfg.odds],
+    oddsCap: cfg.cap,
+    aliveCount: alive.length,
+    buyerStack: a.stack,
+    eligibleCount: largest.eligible.length,
+    prevOuts: prev && prev.street === board.length - 1 ? prev.outs : null,
+    prevBuyerId: prevBets[0]?.id || null,
+    prevBought: prevBets.length > 0,
+    prevHit,
+    continuation: prevBets.length > 0 && prevBets[0].id === a.id,
+    overtaken: prevBets.length > 0 && prevBets[0].id !== a.id
+  };
+  h.insuranceLastOffer = { id: a.id, street: board.length, outs: outCards.length };
+  insuranceLog(h, {
+    type: "offer", at, street: board.length, id: a.id, name: a.name,
+    outCards: outCards.slice(), outs: outCards.length, unknown: unseen.length,
+    maxCover, odds: insuranceOdds(outCards.length, cfg.odds, cfg.cap),
+    fullPremium: h.insuranceOffer.premium,
+    aliveCount: alive.length, eligibleCount: largest.eligible.length,
+    prevOuts: h.insuranceOffer.prevOuts,
+    continuation: h.insuranceOffer.continuation,
+    overtaken: h.insuranceOffer.overtaken
+  });
+  h.deadline = at + 15e3;
+  h.turn = a.id;
+  return true;
 }
-function insure(h, id, buy, at = Date.now()) {
+function insure(h, id, buy, at = Date.now(), payload, reason = "manual") {
   const o = h.insuranceOffer;
-  requireThat(o && o.id === id, "\u672A\u53D1\u8D77\u4FDD\u9669\u9009\u62E9");
-  if (buy) h.insured = { id, cover: o.cover, premium: o.premium };
+  requireThat(o && o.id === id, "未发起保险选择");
+  if (buy) {
+    // purchases: [{outs, cover}] in 1-2 groups (split buying); legacy
+    // clients send buy:true with optional outs/cover for a single group.
+    const groups = Array.isArray(payload?.purchases) ? payload.purchases
+      : [{ outs: payload?.outs ?? o.outCards.slice(), cover: payload?.cover ?? o.maxCover }];
+    requireThat(groups.length >= 1 && groups.length <= 2, "保险购买组数无效");
+    // Price from the quote-locked snapshot, not the live admin config.
+    const lockedTable = Array.isArray(o.odds) && o.odds.length === 16 ? o.odds.slice(1) : null;
+    const lockedCap = typeof o.oddsCap === "number" ? o.oddsCap : null;
+    const used = new Set();
+    const bets = groups.map((g) => {
+      requireThat(
+        g && Array.isArray(g.outs) && g.outs.length > 0 &&
+        new Set(g.outs).size === g.outs.length &&
+        g.outs.every((c) => o.outCards.includes(c) && !used.has(c)),
+        "保险 outs 选择无效"
+      );
+      g.outs.forEach((c) => used.add(c));
+      requireThat(
+        Number.isSafeInteger(g.cover) && g.cover > 0 && g.cover <= o.maxCover,
+        "保险保障额无效"
+      );
+      return {
+        id,
+        street: o.street,
+        outs: g.outs.slice(),
+        cover: g.cover,
+        premium: Math.ceil(g.cover / insuranceOdds(g.outs.length, lockedTable, lockedCap))
+      };
+    });
+    // Premium is prepaid, never post-charged into a negative stack: deduct
+    // from chips behind first (covering player); any shortfall (typical
+    // all-in leader with stack 0) is recorded as premium debt on the bet,
+    // collected at settle from winnings/payout/refund, and any remainder
+    // becomes score.insuranceDebt in complete() (repaid from later buy-ins).
+    const buyer = h.players.find((p) => p.id === id);
+    const stackBefore = buyer ? buyer.stack : 0;
+    let stackLeft = stackBefore;
+    for (const b of bets) {
+      b.premiumPaidStack = Math.min(stackLeft, b.premium);
+      b.premiumDebt = b.premium - b.premiumPaidStack;
+      b.premiumPaidFrom = b.premiumDebt === 0 ? "stack" : b.premiumPaidStack === 0 ? "debt" : "mixed";
+      stackLeft -= b.premiumPaidStack;
+    }
+    const paidStack = stackBefore - stackLeft;
+    if (buyer && paidStack) { buyer.stack -= paidStack; buyer.bonus -= paidStack; }
+    (h.insuranceBets ??= []).push(...bets);
+    insuranceLog(h, {
+      type: "buy", at, street: o.street, id,
+      name: buyer?.name || "",
+      groups: bets.map((b) => ({
+        outCards: b.outs.slice(), outs: b.outs.length, cover: b.cover,
+        odds: insuranceOdds(b.outs.length, lockedTable, lockedCap), premium: b.premium,
+        premiumPaidFrom: b.premiumPaidFrom,
+        premiumPaidStack: b.premiumPaidStack, premiumDebt: b.premiumDebt
+      })),
+      premium: bets.reduce((sum, b) => sum + b.premium, 0),
+      premiumPaidStack: paidStack,
+      premiumDebt: bets.reduce((sum, b) => sum + b.premiumDebt, 0),
+      stackBefore, stackAfter: buyer ? buyer.stack : 0,
+      cover: bets.reduce((sum, b) => sum + b.cover, 0)
+    });
+  } else {
+    insuranceLog(h, {
+      type: "decline", at, street: o.street, id, reason,
+      name: h.players.find((p) => p.id === id)?.name || "",
+      outs: o.outs, maxCover: o.maxCover, fullPremium: o.premium
+    });
+  }
   delete h.insuranceOffer;
   h.turn = "";
   if (!h.runout) return runout(h, at);
@@ -592,19 +810,75 @@ function settle(h, at) {
       });
     }
   }
-  requireThat(total(h.players.map((p) => p.start)) === total(h.players.map((p) => p.stack)), "\u5206\u6C60\u4E0D\u5E73\u8861");
-  if (h.insured) {
-    const { id, cover, premium } = h.insured;
-    const p = h.players.find((p2) => p2.id === id);
-    const delta = (p.won ? 0 : cover) - premium;
-    p.stack += delta;
-    p.bonus += delta;
-    record(h, p, "insurance", delta, at);
+  requireThat(total(h.players.map((p) => p.start)) === total(h.players.map((p) => p.stack)) + total((h.insuranceBets || []).map((b) => b.premiumPaidStack || 0)), "\u5206\u6C60\u4E0D\u5E73\u8861");
+  // Insurance settles per street, independent of the final result: if the
+  // card dealt on that street was one of the bought outs, cover is paid even
+  // if the buyer later re-takes the lead. A bet whose street was never dealt
+  // (hand ended early) is void and the premium is not charged.
+  for (const bet of h.insuranceBets || []) {
+    const p = h.players.find((p2) => p2.id === bet.id);
+    if (!p) continue;
+    const dealt = h.boards[0][bet.street];
+    if (!dealt) {
+      // Void bet: refund the prepaid stack portion, cancel the debt portion.
+      const refund = bet.premiumPaidStack || 0;
+      if (refund) { p.stack += refund; p.bonus += refund; }
+      bet.debtCollected = 0;
+      bet.debtRemaining = 0;
+      insuranceLog(h, {
+        type: "settle", at, street: bet.street, id: bet.id, name: p.name,
+        outCards: bet.outs.slice(), outs: bet.outs.length, cover: bet.cover,
+        premium: bet.premium, dealtCard: null, hit: false, payout: 0, net: 0, void: true,
+        premiumPaidFrom: bet.premiumPaidFrom || "debt",
+        premiumPaidStack: refund, premiumDebt: bet.premiumDebt ?? bet.premium,
+        debtCollected: 0, debtRemaining: 0, refund
+      });
+      continue;
+    }
+    const hit = bet.outs.includes(dealt);
+    const payout = hit ? bet.cover : 0;
+    const delta = payout - bet.premium;
+    // Payout lands first; the premium-debt portion is then collected from
+    // whatever stack exists (winnings + payout + refund), clamped at zero.
+    // Any remainder is carried as insurance debt (complete()), so the stack
+    // can never go negative. Legacy bets without prepaid fields are treated
+    // as fully debt-financed, which also clamps them safely.
+    const premiumDebt = bet.premiumDebt ?? bet.premium;
+    p.stack += payout;
+    const collected = Math.min(p.stack, premiumDebt);
+    p.stack -= collected;
+    bet.debtCollected = collected;
+    bet.debtRemaining = premiumDebt - collected;
+    if (bet.debtRemaining) {
+      const incurred = (h.insuranceDebtIncurred ??= {});
+      incurred[bet.id] = (incurred[bet.id] || 0) + bet.debtRemaining;
+    }
+    p.bonus += payout - premiumDebt;
+    record(h, p, "insurance", delta, at, {
+      insStreet: bet.street, outs: bet.outs.length, outCards: bet.outs.slice(),
+      cover: bet.cover, premium: bet.premium, dealtCard: dealt, hit,
+      payout, net: delta,
+      premiumPaidFrom: bet.premiumPaidFrom || "debt",
+      premiumPaidStack: bet.premiumPaidStack || 0, premiumDebt,
+      debtCollected: collected, debtRemaining: bet.debtRemaining
+    });
+    insuranceLog(h, {
+      type: "settle", at, street: bet.street, id: bet.id, name: p.name,
+      outCards: bet.outs.slice(), outs: bet.outs.length, cover: bet.cover,
+      premium: bet.premium, dealtCard: dealt, hit, payout, net: delta, void: false,
+      premiumPaidFrom: bet.premiumPaidFrom || "debt",
+      premiumPaidStack: bet.premiumPaidStack || 0, premiumDebt,
+      debtCollected: collected, debtRemaining: bet.debtRemaining,
+      stackAfter: p.stack
+    });
   }
+  h.insuranceSummary = insuranceSummary(h);
+  if (h.insuranceSummary.length)
+    insuranceLog(h, { type: "summary", at, players: h.insuranceSummary });
 }
 function autoMove(h, at = Date.now()) {
   if (h.insuranceOffer) {
-    insure(h, h.turn, false, at);
+    insure(h, h.turn, false, at, null, "timeout");
     return;
   }
   if (h.runout) return stepRunout(h, at);
@@ -663,6 +937,8 @@ function visible(h, viewer, now = Date.now(), withRevealUntil = false) {
       canChoose: h.runout.pending?.includes(viewer) ?? false
     } : void 0,
     choices: turn && turn === viewer && !h.insuranceOffer ? choices(h, viewer) : void 0,
+    insuranceSummary: end ? (h.insuranceSummary || insuranceSummary(h)) : void 0,
+    insuranceLog: end ? (h.insuranceLog || []) : void 0,
     hiddenBoard: h.peeked.includes(viewer) && end ? h.hiddenBoard : void 0
   };
 }
@@ -1341,6 +1617,12 @@ function table(s2, r, id, c) {
   const { seats, requests, chat, next, deadline, stop, pool, note, level, hand } = r;
   const admin = isAdmin(s2, r, id);
   const present = peopleHere(c, r);
+  // 快照只带最近 30 条牌桌聊天（服务端仍保留 100 条）；俱乐部开场白 notice 在窗口外时保留，
+  // 规则抽屉与进桌提示靠它。聊天抽屉因此只能回看最近 30 条。
+  const chatList = chat.filter((m) => !s2.users[id].blocks.includes(m.from.id));
+  const notice = chatList.find((m) => m.kind === "notice");
+  const recentChat = chatList.length <= 30 ? chatList : chatList.slice(-30);
+  const shownChat = notice && !recentChat.includes(notice) ? [notice, ...recentChat] : recentChat;
   return {
     ...infoRoom(s2, r, id, c),
     seats: seats.map((p) => ({ ...p, away: !p.bot && !present.some((x) => x.id === p.id) })),
@@ -1351,7 +1633,7 @@ function table(s2, r, id, c) {
     pausedFor: r.pausedFor || 0,
     scores: Object.values(r.scores),
     hand: hand ? hand.end ? history(hand, r, id, true) : visible(hand, id) : void 0,
-    chat: chat.filter((m) => !s2.users[id].blocks.includes(m.from.id)),
+    chat: shownChat,
     next,
     deadline,
     stop,
@@ -1361,6 +1643,10 @@ function table(s2, r, id, c) {
     admin,
     opened: !!hand && !hand.end,
     insurance: hand?.insuranceOffer,
+    // Insurance protocol version: 2 = article logic (flop+turn offers,
+    // outCards/street/maxCover). Absent on old servers; the panel uses the
+    // offer shape itself to detect a legacy server and fall back.
+    insuranceV: 2,
     peeked: !!hand?.peeked.includes(id)
   };
 }
@@ -1386,6 +1672,19 @@ function history(h, r, id, withRevealUntil = false) {
         message: view.note
       }
     ];
+  }
+  const insSummary = view.insuranceSummary || [];
+  if (insSummary.length) {
+    const streetName = (n) => (n === 3 ? "翻牌圈" : "转牌圈");
+    const lines = insSummary.map((row) =>
+      "保险 " + row.name + "：" + row.bets.map((b) =>
+        streetName(b.street) + " " + b.outs + "张outs 保障" + b.cover +
+        " 保费" + b.premium + (b.void ? " 作废" : b.hit ? " 命中赔付" + b.payout : " 未命中") +
+        " 净" + (b.net > 0 ? "+" : "") + b.net
+      ).join("；") + "；保险合计 " + (row.net > 0 ? "+" : "") + row.net +
+      (row.debtRemaining ? "；保险欠款 " + row.debtRemaining + "（下次带入抵扣）" : "")
+    );
+    view.note = [view.note, ...lines].filter(Boolean).join("\n");
   }
   return {
     ...view,
@@ -1486,7 +1785,11 @@ function buyIn(r, player, approved = false, reserved = false) {
     return true;
   }
   if (!existing) r.seats.push(p);
-  p.stack += amount;
+  // Insurance debt is repaid from the buy-in first: the full amount counts
+  // toward cumulative buy-in (cap), only the remainder reaches the stack.
+  const debtRepay = Math.min(amount, score.insuranceDebt || 0);
+  if (debtRepay) score.insuranceDebt -= debtRepay;
+  p.stack += amount - debtRepay;
   p.out = false;
   p.autoOut = false;
   p.timeout = 0;
@@ -1497,8 +1800,8 @@ function buyIn(r, player, approved = false, reserved = false) {
   }
   if (handPlayer) {
     // 已经弃牌的玩家直接补到当前手牌，并同步 start，避免补码被算进本手盈亏。
-    handPlayer.stack += amount;
-    handPlayer.start += amount;
+    handPlayer.stack += amount - debtRepay;
+    handPlayer.start += amount - debtRepay;
     p.stack = handPlayer.stack;
   }
   if (rule.mode === "squid" && rule.fishDeposit && !score.reserve) {
@@ -1513,7 +1816,12 @@ function detach(r, id) {
   if (p) r.seats = r.seats.filter((row) => row.id !== id);
   const score = r.scores[id];
   if (score) {
-    if (p) score.returned = (score.returned || 0) + p.stack + score.reserve;
+    if (p) {
+      const gross = p.stack + score.reserve;
+      const repay = Math.min(gross, score.insuranceDebt || 0);
+      if (repay) score.insuranceDebt -= repay;
+      score.returned = (score.returned || 0) + gross - repay;
+    }
     score.reserve = 0;
     score.fish = 0;
   }
@@ -1531,10 +1839,15 @@ function leaveHand(h, p, now) {
     return;
   }
   if (h.insuranceOffer) {
-    if (h.insuranceOffer.id === p.id) insure(h, p.id, false, now);
+    if (h.insuranceOffer.id === p.id) insure(h, p.id, false, now, null, "leave");
     else {
+      insuranceLog(h, {
+        type: "cancel", at: now, street: h.insuranceOffer.street,
+        id: h.insuranceOffer.id, reason: "opponent-leave", by: p.id
+      });
       delete h.insuranceOffer;
       h.turn = "";
+      if (h.runout) h.deadline = Math.min(h.deadline || now, now + RUNOUT_STEP_MS);
     }
   }
   p.folded = true;
@@ -1550,7 +1863,7 @@ function leaveHand(h, p, now) {
   }
   if (h.runout?.pending) {
     h.runout.pending = h.runout.pending.filter((id) => id !== p.id);
-    if (!h.runout.pending.length) startRunout(h, true, now);
+    if (!h.runout.pending.length) startRunout(h, false, now);
   }
 }
 function playable(r) {
@@ -1659,7 +1972,11 @@ function closeRoom(s2, r, at) {
         r.scores[id].poolRefund = amt;
       }
       const seat = seatOf(r, id);
-      if (seat) seat.stack += amt;
+      if (seat) {
+        seat.stack += amt;
+        const repay = Math.min(seat.stack, r.scores[id]?.insuranceDebt || 0);
+        if (repay) { seat.stack -= repay; r.scores[id].insuranceDebt -= repay; }
+      }
     }
     r.note = "\u672A\u6536\u53D6\u7684\u8611\u83C7\u6C60\u5DF2\u9000\u56DE";
     r.pool = 0;
@@ -1667,7 +1984,11 @@ function closeRoom(s2, r, at) {
   }
   for (const score of Object.values(r.scores)) {
     const p = seatOf(r, score.id);
-    if (p) p.stack += score.reserve;
+    if (p) {
+      p.stack += score.reserve;
+      const repay = Math.min(p.stack, score.insuranceDebt || 0);
+      if (repay) { p.stack -= repay; score.insuranceDebt -= repay; }
+    }
     score.reserve = 0;
     if (score.bot || !s2.users[score.id]) continue;
     notify(
@@ -1689,13 +2010,38 @@ function complete(s2, r, h, archive2, now) {
   const bust = h.players.filter((p) => p.stack <= 0).sort((a, b) => a.start - b.start);
   for (const p of h.players) {
     const score = r.scores[p.id], seat = seatOf(r, p.id);
+    // Insurance premium debt left after settle(): first collect from any
+    // stack gained since (special-mode bonuses), then carry the remainder
+    // as score.insuranceDebt. Net subtracts the carried remainder so the
+    // hand P&L includes the full premium even though stack is clamped >= 0.
+    let incurred = h.insuranceDebtIncurred?.[p.id] || 0;
+    if (incurred && p.stack > 0) {
+      const extra = collectInsuranceDebt(h, p.id, p.stack);
+      if (extra) {
+        p.stack -= extra;
+        incurred -= extra;
+        insuranceLog(h, {
+          type: "debtCollect", at: now, id: p.id, name: p.name,
+          amount: extra, source: "special", debtRemaining: incurred
+        });
+      }
+    }
+    const debtBefore = score.insuranceDebt || 0;
+    if (incurred) {
+      if (!debtBefore) score.insuranceDebtSince = now;
+      score.insuranceDebt = debtBefore + incurred;
+      insuranceLog(h, {
+        type: "debtIncurred", at: now, id: p.id, name: p.name,
+        amount: incurred, debtBefore, debtAfter: score.insuranceDebt
+      });
+    }
     if (seat) seat.stack = p.stack;
     score.hands++;
     score.lastHand = h.id;
     const deposit = h.paid?.[p.id] || 0;
     p.start += deposit;
     p.bonus -= deposit;
-    score.net += p.stack - p.start;
+    score.net += p.stack - p.start - incurred;
     if (p.won) score.won++;
     if (h.moves.some(
       (m) => m.id === p.id && m.street === 0 && ["bet", "call", "raise", "allin"].includes(m.kind)
@@ -1706,8 +2052,17 @@ function complete(s2, r, h, archive2, now) {
       entry(s2.users[p.id], "points", 1, "\u6D3B\u8DC3\u5EA6 \xB7 " + r.id);
     }
     if (!seat) {
-      // 本手进行中站起：结算后的剩余筹码（含未跟注退款）退回。
-      score.returned = (score.returned || 0) + p.stack + score.reserve;
+      // 本手进行中站起：结算后的剩余筹码（含未跟注退款）退回，先抵保险欠款。
+      const gross = p.stack + score.reserve;
+      const repay = Math.min(gross, score.insuranceDebt || 0);
+      if (repay) {
+        score.insuranceDebt -= repay;
+        insuranceLog(h, {
+          type: "debtRepay", at: now, id: p.id, name: p.name,
+          amount: repay, source: "returned", debtAfter: score.insuranceDebt
+        });
+      }
+      score.returned = (score.returned || 0) + gross - repay;
       score.reserve = 0;
       score.fish = 0;
       continue;
@@ -1715,7 +2070,15 @@ function complete(s2, r, h, archive2, now) {
     if (seat.leaving) { detach(r, p.id); continue; }
     // 本手进行中登记的补码，本手结束后入账，下一手生效。
     if (seat.pendingBuy) {
-      seat.stack += seat.pendingBuy;
+      const repay = Math.min(seat.pendingBuy, score.insuranceDebt || 0);
+      if (repay) {
+        score.insuranceDebt -= repay;
+        insuranceLog(h, {
+          type: "debtRepay", at: now, id: p.id, name: p.name,
+          amount: repay, source: "pendingBuy", debtAfter: score.insuranceDebt
+        });
+      }
+      seat.stack += seat.pendingBuy - repay;
       score.buy += seat.pendingBuy;
       seat.topUpSeq = (seat.topUpSeq || 0) + 1;
       seat.topUpAmount = seat.pendingBuy;
@@ -1725,24 +2088,34 @@ function complete(s2, r, h, archive2, now) {
       score.rank = h.players.length - bust.indexOf(p);
       seat.out = true;
     } else if ((seat.bot || r.rules.autoTop) && seat.stack < r.rules.minBuy && r.rules.mode !== "sng") {
-      const n = Math.min(r.rules.minBuy - seat.stack, r.rules.cap ? r.rules.cap - score.buy : Infinity);
+      // Top-up also covers insurance debt so the stack still reaches minBuy.
+      const debt = score.insuranceDebt || 0;
+      const n = Math.min(r.rules.minBuy - seat.stack + debt, r.rules.cap ? r.rules.cap - score.buy : Infinity);
       if (n > 0) {
-        seat.stack += n;
+        const repay = Math.min(n, debt);
+        if (repay) score.insuranceDebt -= repay;
+        seat.stack += n - repay;
         score.buy += n;
       }
     } else if (r.rules.autoTop && r.rules.mode !== "sng" && seat.stack > r.rules.minBuy * 2) {
-      score.returned = (score.returned || 0) + seat.stack - r.rules.minBuy * 2;
+      const excess = seat.stack - r.rules.minBuy * 2;
+      const repay = Math.min(excess, score.insuranceDebt || 0);
+      if (repay) score.insuranceDebt -= repay;
+      score.returned = (score.returned || 0) + excess - repay;
       seat.stack = r.rules.minBuy * 2;
     }
   }
   for (const seat of r.seats) if (seat.pendingBuy) {
     const score = r.scores[seat.id];
-    seat.stack += seat.pendingBuy;
+    const repay = Math.min(seat.pendingBuy, score.insuranceDebt || 0);
+    if (repay) score.insuranceDebt -= repay;
+    seat.stack += seat.pendingBuy - repay;
     score.buy += seat.pendingBuy;
     seat.topUpSeq = (seat.topUpSeq || 0) + 1;
     seat.topUpAmount = seat.pendingBuy;
     seat.pendingBuy = 0;
   }
+  if (h.insuranceBets?.length) h.insuranceSummary = insuranceSummary(h);
   archive2(r, h);
   const left = r.seats.filter((p) => p.stack > 0);
   if (r.rules.mode === "sng" && left.length <= 1) {
@@ -2066,7 +2439,7 @@ function roomCommand(s2, r, u, cmd, b, crowd2, client, archive2, now = Date.now(
           now
         );
       } else if (cmd === "runVote") voteRunout(h, id, b.twice, now);
-      else if (cmd === "insure") insure(h, id, !!b.buy, now);
+      else if (cmd === "insure") insure(h, id, !!b.buy, now, b);
       else {
         requireThat(b.index === h.moves.length, "\u724C\u5C40\u72B6\u6001\u5DF2\u7ECF\u53D8\u5316");
         action(h, id, b.kind, b.amount, now);
@@ -2118,20 +2491,393 @@ var lan = process.env.RIVER_LAN || "";
 var inviteOrigin = lan ? "http://" + lan + ":" + port : void 0;
 var failures = /* @__PURE__ */ new Map();
 var sessionsAge = 30 * 864e5;
-function save() {
-  s.revision++;
+// 落库节流（仅 beat 自动动作）：beat 的 commit 只递增 revision 并预约 200ms 内合并写盘，
+// 人类命令/登录/登出的 commit 仍同步写盘，且会顺带刷掉待写的 beat 状态。
+// 崩溃/断电时最多丢失最近 200ms 的 beat 动作（发牌/bot 动作/超时/结算），重启后 tick 会按
+// 旧状态重演：超时弃牌结果不变，但新发的牌与 bot 选择可能与崩溃前已看到的不同；
+// 结算的活跃度积分/通知因 app 状态一并回滚只会重演一次，不会重复入账。
+// 正常关机（SIGTERM/SIGINT）走 shutdown() 先 flush，不丢。
+var saveTimer = null;
+var savePending = false;
+function flushSave() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = null;
   insert.run(JSON.stringify({ ...s, rooms: { ...inactiveRooms, ...s.rooms } }));
+  savePending = false;
 }
-function commit(fn) {
+function save(defer = false) {
+  s.revision++;
+  if (!defer) {
+    flushSave();
+    return;
+  }
+  savePending = true;
+  if (!saveTimer) {
+    // 固定窗口（不随后续 beat 顺延），保证待写状态最长只滞留 200ms。
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      try {
+        flushSave();
+      } catch (e) {
+        console.error(e);
+        savePending = true;
+        saveTimer = setTimeout(() => {
+          saveTimer = null;
+          try {
+            flushSave();
+          } catch (e2) {
+            console.error(e2);
+          }
+        }, 5e3);
+        saveTimer.unref();
+      }
+    }, 200);
+    saveTimer.unref();
+  }
+}
+// revision 相关性：每次成功 commit 记录一条域标签（room/club/account/beat/auth/self/create），
+// sync 时若自客户端 revision 以来没有任何与该用户/当前 view 相关的标签，且距上次全量
+// 快照不足 4 秒、view 未切换，则回 { ok, time } 不下发全量。协议不变，客户端继续上报旧
+// revision。误判最坏只造成约 4 秒 + 一次轮询间隔的陈旧（强制全量兜底），不会永久 stale；
+// 本桌动作/chat、与我有关的通知/钱包/好友/俱乐部变化始终立即下发。
+var commitTags = [];
+var commitGen = 0;
+function recordTag(tag) {
+  tag.rev = s.revision;
+  commitTags.push(tag);
+  if (commitTags.length > 512) commitTags.splice(0, commitTags.length - 512);
+  sseNotify(tag); // PERF3：commit 成功后的统一推送钩子（beat/人类命令/登录/登出都经此）
+}
+function tagRelevant(tag, u, viewRoom) {
+  const id = u.id;
+  if (tag.actor === id || tag.target === id || tag.users?.includes(id)) return true;
+  switch (tag.kind) {
+    case "room": {
+      if (tag.room === viewRoom) return true;
+      // chat/peek/show/showCard 只改该桌的 chat/hand（peek 另扣操作者道具，actor 已判），
+      // exit/hide 只改操作者自己的 view/access；不在该桌时快照其余字段不受影响。
+      if (["chat", "peek", "show", "showCard", "exit", "hide"].includes(tag.cmd)) return false;
+      const r = s.rooms[tag.room];
+      if (!r) return true;
+      // buy 通知房主、结算/活跃度涉及 scores 内所有人（含不在桌时）。
+      if (r.owner === id || r.scores[id]) return true;
+      return !viewRoom && listed(s, r, id);
+    }
+    case "beat":
+      return tag.rooms.some((roomId) => {
+        if (roomId === viewRoom) return true;
+        const r = s.rooms[roomId];
+        return !r || r.owner === id || !!r.scores[id] || (!viewRoom && listed(s, r, id));
+      });
+    case "club":
+      // 牌桌 view 不渲染俱乐部聊天且快照里已截断，clubTalk 不产生通知；
+      // 离桌时 view 切换会强制全量刷新，不会看到空聊天。
+      if (viewRoom && tag.cmd === "clubTalk") return false;
+      // 本桌所属俱乐部的变化会影响 table.admin/requests（哪怕观战者不是俱乐部成员）。
+      if (viewRoom && s.rooms[viewRoom]?.rules.club === tag.club) return true;
+      return !!s.clubs[tag.club]?.members.includes(id);
+    case "create":
+      return !!tag.club && !!s.clubs[tag.club]?.members.includes(id);
+    case "account":
+      // actor/target 已判；profile 还改 people 与各桌 seats/scores 里的名字，保守全量。
+      return tag.cmd === "profile";
+    case "auth":
+    case "self":
+      return false;
+    default:
+      return true;
+  }
+}
+// PERF3 SSE 信号推送（GET /events）：只推 event: sync + { revision } 信号，不推快照本身。
+// 客户端收到信号后走现有 sync 拉快照，复用快照瘦身/revision 相关性/gzip，信号里不含任何
+// 私密信息；代价是多一次往返。触发点统一挂在 recordTag（4 处 commit 成功后都调用它），
+// 相关性直接复用第二批 tagRelevant 域标签判定，宁可多发不可漏发；客户端保留低频 sync
+// 兜底，漏发最坏延迟到兜底轮询。RIVER_SSE=0 可整体停用端点（客户端回退轮询）。
+var sseEnabled = process.env.RIVER_SSE !== "0";
+var sseConns = new Map(); // key = token + "." + tab，与 crowd 同键
+var sseFlushTimer = null;
+var sseTickTimer = null;
+var SSE_DEBOUNCE_MS = 40; // 防抖合并窗口：窗口内多次相关变化只推一次
+var SSE_PING_MS = 2e4; // 心跳注释行间隔，防代理/移动网络掐空闲连接
+var SSE_MAX_CONNS = 2000; // 全局连接上限，超限新连接 503（已有连接与 /api 不受影响）
+var SSE_MAX_PER_USER = 8; // 单用户连接上限（多标签页/多设备），超限新连接 429
+var SSE_MAX_AGE_MS = 30 * 6e4; // 单连接最长寿命，到期关闭让客户端重连重验 view/session
+function sseClose(conn) {
+  if (conn.closed) return;
+  conn.closed = true;
+  conn.dirty = false;
+  conn.pending = false;
+  if (sseConns.get(conn.key) === conn) sseConns.delete(conn.key);
+  try {
+    conn.res.end();
+  } catch {}
+  if (!sseConns.size && sseTickTimer) {
+    clearInterval(sseTickTimer);
+    sseTickTimer = null;
+  }
+}
+function sseWrite(conn, text) {
+  if (conn.closed || conn.res.writableEnded || conn.res.destroyed) return false;
+  try {
+    const ok = conn.res.write(text);
+    if (!ok) conn.blocked = true; // 背压：等 drain，期间信号只保留最新一条待发标记
+    return ok;
+  } catch {
+    sseClose(conn);
+    return false;
+  }
+}
+function sseSendSignal(conn) {
+  if (conn.closed) return;
+  if (conn.blocked) {
+    conn.pending = true;
+    return;
+  }
+  sseWrite(conn, "event: sync\ndata: " + JSON.stringify({ revision: s.revision }) + "\n\n");
+  // session 已失效（登出/找回/撤销设备/切换账号）：信号已发出，随即关连接，
+  // 客户端 sync 会拿到 401 回登录页，不必等心跳周期才发现。
+  if (!s.sessions[conn.token]) sseClose(conn);
+}
+function sseMarkDirty(conn) {
+  conn.dirty = true;
+  if (!sseFlushTimer) {
+    sseFlushTimer = setTimeout(() => {
+      sseFlushTimer = null;
+      for (const c of [...sseConns.values()]) {
+        if (!c.dirty) continue;
+        c.dirty = false;
+        try {
+          sseSendSignal(c);
+        } catch {
+          sseClose(c);
+        }
+      }
+    }, SSE_DEBOUNCE_MS);
+    sseFlushTimer.unref();
+  }
+}
+function sseRelevant(conn, tag) {
+  try {
+    const user = s.users[conn.userId];
+    if (!user) return true;
+    // view 以 crowd 条目为准（每次 api 请求都会按当前页面刷新），连接建立时的
+    // view 只作 crowd 条目缺失时的兜底；这样切页后即使未重连 SSE 也不漏判。
+    // 俱乐部成员关系由 tagRelevant 读当前状态判定，另有 actor/target/users 覆盖
+    // 被移除/被批准/解散等成员关系刚变化的情形（见说明审计表）。
+    const entry = crowd.get(conn.key);
+    const view = entry && entry.id === conn.userId ? entry.room : conn.view;
+    return tagRelevant(tag, user, view);
+  } catch {
+    return true; // 判定异常宁可多发
+  }
+}
+function sseNotify(tag) {
+  try {
+    if (!sseConns.size) return;
+    for (const conn of sseConns.values())
+      if (!s.sessions[conn.token] || sseRelevant(conn, tag)) sseMarkDirty(conn);
+  } catch {
+    sseNotifyAll(); // 通知逻辑异常绝不能影响 commit 本身，退化为全员推送
+  }
+}
+function sseNotifyAll() {
+  try {
+    for (const conn of sseConns.values()) sseMarkDirty(conn);
+  } catch {}
+}
+function sseTick() {
+  const now = Date.now();
+  for (const conn of [...sseConns.values()]) {
+    try {
+      const sess = s.sessions[conn.token];
+      if (!sess || sess.user !== conn.userId) {
+        if (conn.dirty) {
+          conn.dirty = false;
+          sseSendSignal(conn);
+        }
+        sseClose(conn);
+        continue;
+      }
+      // 与现有 sync 对齐：SSE 连接存活即刷新 session seen 与 crowd 在线状态，
+      // 否则只靠 SSE 的玩家会在 24 秒（online）/30 秒（座位 away）后被判离线。
+      // 只刷新 last，不覆盖 crowd.room（页面切换以 api 请求上报的 view 为准）；
+      // 断开时不删 crowd 条目，保留现有超时判定。
+      sess.seen = now;
+      const entry = crowd.get(conn.key);
+      if (entry && entry.id === conn.userId) entry.last = now;
+      else if (!entry) crowd.set(conn.key, { id: conn.userId, room: conn.view, ip: conn.ip, last: now });
+      if (now - conn.connectedAt > SSE_MAX_AGE_MS) {
+        sseClose(conn);
+        continue;
+      }
+      // delayHole 时间驱动变化无 commit：发牌 4 秒后底牌才下发，到点补一发信号，
+      // 否则只靠兜底轮询会延迟看牌。每手只补一次。
+      const view = entry && entry.id === conn.userId ? entry.room : conn.view;
+      const hand = view ? s.rooms[view]?.hand : void 0;
+      if (
+        hand && !hand.end && hand.rules?.delayHole && hand.street === 0 &&
+        now >= hand.when + 4e3 && hand.turn !== conn.userId &&
+        hand.acted?.[conn.userId] == null && conn.delayHoleHand !== hand.id &&
+        hand.players?.some((p) => p.id === conn.userId)
+      ) {
+        conn.delayHoleHand = hand.id;
+        sseMarkDirty(conn);
+      }
+      if (!conn.blocked && now - conn.lastPing >= SSE_PING_MS) {
+        conn.lastPing = now;
+        sseWrite(conn, ":ping\n\n");
+      }
+    } catch {
+      sseClose(conn);
+    }
+  }
+}
+function sseEvents(req, res, url) {
+  try {
+    if (!sseEnabled) {
+      send(res, { error: "推送未启用" }, 503);
+      return;
+    }
+    if (req.method !== "GET") {
+      res.setHeader("Allow", "GET");
+      send(res, { error: "不支持的请求" }, 405);
+      return;
+    }
+    // 与 api() 一致的同源校验；端点只读，不接受任何命令。
+    if (req.headers.origin) {
+      let same = false;
+      try {
+        same = new URL(req.headers.origin).host === req.headers.host;
+      } catch {}
+      if (!same) {
+        send(res, { error: "请在本网站内操作" }, 403);
+        return;
+      }
+    }
+    const views = url.searchParams.getAll("view");
+    const tabs = url.searchParams.getAll("tab");
+    const viewParam = views[0] ?? "";
+    const tab = tabs[0] ?? "app";
+    // tab 与现有客户端格式一致（crypto.randomUUID 或 base36 兜底串，服务端上限 60 字）；
+    // view 为空（大厅）或 6 位房间 id。格式非法直接 400。
+    if (views.length > 1 || tabs.length > 1 || !/^[A-Za-z0-9-]{1,60}$/.test(tab) || (viewParam !== "" && !/^\d{6}$/.test(viewParam))) {
+      send(res, { error: "请求格式有误" }, 400);
+      return;
+    }
+    const now = Date.now();
+    const token = tokenOf(req);
+    let sess = s.sessions[token];
+    if (sess && now - sess.seen > sessionsAge) {
+      delete s.sessions[token]; // 与 api() 一致的过期处理
+      sess = void 0;
+    }
+    const user = sess ? s.users[sess.user] : void 0;
+    if (!sess || !user) {
+      send(res, { error: "请重新登录", auth: true }, 401);
+      return;
+    }
+    const key = token + "." + tab;
+    if (!sseConns.has(key)) {
+      // 同 session+tab 重连走替换（见下），不占新名额；其余情况受上限约束。
+      let mine = 0;
+      for (const c of sseConns.values()) if (c.userId === user.id) mine++;
+      if (sseConns.size >= SSE_MAX_CONNS) {
+        send(res, { error: "推送连接已满" }, 503);
+        return;
+      }
+      if (mine >= SSE_MAX_PER_USER) {
+        send(res, { error: "推送连接过多" }, 429);
+        return;
+      }
+    }
+    // 无权或不存在的房间一律按大厅 view 处理：不泄露房间是否存在，
+    // 账号/俱乐部相关信号照常推送，进桌后 crowd.room 会接管相关性判定。
+    const room = viewParam ? s.rooms[viewParam] : void 0;
+    const view = room && listed(s, room, user.id) ? room.id : "";
+    sess.seen = now;
+    const ip = req.socket.remoteAddress || "";
+    const entry = crowd.get(key);
+    if (entry && entry.id === user.id) entry.last = now;
+    else if (!entry) crowd.set(key, { id: user.id, room: view, ip, last: now });
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no"
+    });
+    res.flushHeaders();
+    try {
+      req.socket.setNoDelay(true);
+      req.socket.setTimeout(0); // 长连接不吃 socket 空闲超时，心跳负责保活与探活
+    } catch {}
+    const conn = {
+      key,
+      token,
+      tab,
+      userId: user.id,
+      view,
+      ip,
+      res,
+      connectedAt: now,
+      lastPing: now,
+      dirty: false,
+      pending: false,
+      blocked: false,
+      closed: false,
+      delayHoleHand: ""
+    };
+    const old = sseConns.get(key);
+    sseConns.set(key, conn);
+    if (old) sseClose(old); // 同 session+tab 只保留最新一条
+    res.on("close", () => sseClose(conn));
+    res.on("error", () => sseClose(conn));
+    res.on("drain", () => {
+      conn.blocked = false;
+      if (conn.pending && !conn.closed) {
+        conn.pending = false;
+        sseSendSignal(conn); // 背压期间只保留最新信号，drain 后补发一条
+      }
+    });
+    if (!sseTickTimer) {
+      sseTickTimer = setInterval(sseTick, 1e3);
+      sseTickTimer.unref();
+    }
+    // 立即给重连退避提示与一条 sync 信号，补上断线期间错过的变化。
+    sseWrite(conn, "retry: 3000\n: connected\n\n");
+    sseSendSignal(conn);
+  } catch (e) {
+    // SSE 端点异常不能影响 /api 与静态服务。
+    try {
+      if (!res.headersSent) send(res, { error: "请求格式有误" }, 400);
+      else res.end();
+    } catch {}
+  }
+}
+function sseShutdown() {
+  if (sseFlushTimer) clearTimeout(sseFlushTimer);
+  sseFlushTimer = null;
+  if (sseTickTimer) clearInterval(sseTickTimer);
+  sseTickTimer = null;
+  for (const conn of [...sseConns.values()]) sseClose(conn);
+}
+function commit(fn, deferSave = false) {
   db.exec("BEGIN IMMEDIATE");
   try {
     const result = fn();
-    save();
+    save(deferSave);
     db.exec("COMMIT");
     return result;
   } catch (e) {
     db.exec("ROLLBACK");
     s = load();
+    // 回滚后 revision 可能倒退、标签失效：清标签并换代，逼所有客户端下次 sync 全量。
+    // 待写的 beat 状态已随回滚丢弃，tick 会按回滚后的状态重演。
+    commitTags = [];
+    commitGen++;
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+    savePending = false;
+    sseNotifyAll(); // PERF3：回滚后 revision 可能倒退，推全员 sync 强制全量校准
     throw e;
   }
 }
@@ -2147,7 +2893,8 @@ var beat = setInterval(() => {
     try {
       commit(() => {
         for (const r of due) tick(s, r, archive, now);
-      });
+      }, true);
+      recordTag({ kind: "beat", rooms: due.map((r) => r.id) });
     } catch (e) {
       console.error(e);
     }
@@ -2157,15 +2904,21 @@ beat.unref();
 function snapshot(u, client) {
   const id = u.id;
   const home = Object.values(s.rooms).filter((r2) => listed(s, r2, id) || r2.scores[id]).sort((a, b) => b.created - a.created);
-  const rooms = home.map((r2) => infoRoom(s, r2, id, crowd));
+  const current = s.rooms[client.room];
+  const atTable = !!(current && listed(s, current, id));
+  // 牌桌 view 瘦身：只截断长度/范围，不删字段。牌桌页不渲染房间列表、俱乐部聊天、
+  // 钱包账单与通知列表（通知 toast 只用最新一条，仍保留最近 30 条）；
+  // 离桌后 view 切换会强制全量刷新（见 api 的 sync 判断），大厅不会停留在瘦身数据上。
+  const rooms = (atTable ? home.filter((r2) => r2.id === current.id) : home).map((r2) => infoRoom(s, r2, id, crowd));
   const clubs = Object.values(s.clubs).filter((c) => c.members.includes(id)).map((c) => {
     const admin = c.owner === id || c.admins.includes(id);
+    const messages = c.messages.filter((m) => !u.blocks.includes(m.from.id));
     return {
       ...c,
       requests: admin ? c.requests : [],
       blocked: admin ? c.blocked : [],
       email: admin ? c.email : "",
-      messages: c.messages.filter((m) => !u.blocks.includes(m.from.id))
+      messages: atTable ? messages.slice(-20) : messages
     };
   });
   const visible2 = /* @__PURE__ */ new Set([
@@ -2174,19 +2927,24 @@ function snapshot(u, client) {
     ...u.blocks,
     ...Object.keys(u.notes),
     ...clubs.flatMap((c) => [...c.members, ...c.requests, ...c.blocked]),
-    ...rooms.map((r2) => r2.owner)
+    ...home.map((r2) => r2.owner)
   ]);
-  const r = s.rooms[client.room];
-  if (r && listed(s, r, id)) for (const p of r.seats) visible2.add(p.id);
+  const r = current;
+  if (atTable) for (const p of r.seats) visible2.add(p.id);
   const people = [...visible2].filter((p) => p !== id && Object.hasOwn(s.users, p)).map((p) => profile(s.users[p]));
+  const me = publicMe(u);
+  if (atTable) {
+    me.ledger = me.ledger.slice(0, 30);
+    me.notices = me.notices.slice(0, 30);
+  }
   return {
-    me: publicMe(u),
+    me,
     inviteOrigin,
     revision: s.revision,
     rooms,
     clubs,
     people,
-    table: r && listed(s, r, id) ? table(s, r, id, crowd) : void 0,
+    table: atTable ? table(s, r, id, crowd) : void 0,
     time: Date.now(),
     day: dayKey(),
     online: [
@@ -2256,8 +3014,16 @@ function send(res, obj, code2 = 200) {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
   if (data.length > 8e3 && String(res.req.headers["accept-encoding"]).includes("gzip")) {
+    // 异步压缩：大快照的 gzip 不再同步阻塞事件循环（bot 决策/其他请求不受拖累）。
     res.setHeader("Content-Encoding", "gzip");
-    res.end(gzipSync(data, { level: 2 }));
+    res.setHeader("Vary", "Accept-Encoding");
+    gzip(data, { level: 2 }, (err, buf) => {
+      if (res.writableEnded) return;
+      if (err) {
+        res.removeHeader("Content-Encoding");
+        res.end(data);
+      } else res.end(buf);
+    });
   } else res.end(data);
 }
 async function api(req, res) {
@@ -2286,11 +3052,14 @@ async function api(req, res) {
     sess = s.sessions[""];
   }
   if (cmd === "logout") {
-    if (token)
+    if (token) {
+      const actor = sess?.user;
       commit(() => {
         delete s.sessions[token];
         for (const k of crowd.keys()) if (k.startsWith(token + ".")) crowd.delete(k);
       });
+      recordTag({ kind: "auth", actor });
+    }
     cookie(res, "");
     send(res, { ok: true });
     return;
@@ -2319,6 +3088,7 @@ async function api(req, res) {
           requireThat(matches(b.password, u.password), "\u8D26\u53F7\u6216\u5BC6\u7801\u4E0D\u6B63\u786E");
           if (u.guard) requireThat(matches(b.key, u.recovery), "\u8BBE\u5907\u9A8C\u8BC1\u9700\u8981\u627E\u56DE\u7801");
         }
+        requireThat(!u.disabled, "\u8d26\u53f7\u5df2\u88ab\u7ba1\u7406\u5458\u7981\u7528");
         failures.delete(ip);
       } else {
         u = newPlayer(s, cmd === "signup" ? text(b.name, 16, false) : void 0);
@@ -2336,6 +3106,7 @@ async function api(req, res) {
     });
     created = true;
     sess = s.sessions[token];
+    recordTag({ kind: "auth", actor: sess.user });
     cookie(res, token);
   }
   if (!sess) {
@@ -2343,6 +3114,10 @@ async function api(req, res) {
     return;
   }
   const user = get(s.users, sess.user);
+  if (user.disabled) {
+    send(res, { error: "\u8d26\u53f7\u5df2\u88ab\u7ba1\u7406\u5458\u7981\u7528", auth: true }, 403);
+    return;
+  }
   sess.seen = now;
   const key = token + "." + tag;
   const client = crowd.get(key) || { id: user.id, room: "", ip, last: now };
@@ -2370,7 +3145,16 @@ async function api(req, res) {
     send(res, { ok: true, result: Object.values(r.scores) });
     return;
   }
-  if (cmd === "sync" && b.revision === s.revision && !b.full) {
+  // sync 短路：revision 未变，或自客户端 revision 以来只有与我/当前 view 无关的 commit，
+  // 且 view 未切换、距上次全量不足 4 秒（在线/离座/delayHole 看牌等时间驱动变化靠它兜底）。
+  // view 切换必须全量：牌桌快照是瘦身版，离桌后不能让大厅停留在截断数据上。
+  if (
+    cmd === "sync" && !b.full && client.sentView === client.room && client.gen === commitGen &&
+    now - (client.lastFull || 0) < 4e3 && typeof b.revision === "number" && b.revision <= s.revision &&
+    (b.revision === s.revision ||
+      (commitTags.length && b.revision >= commitTags[0].rev - 1 &&
+        !commitTags.some((t) => t.rev > b.revision && tagRelevant(t, user, client.room))))
+  ) {
     send(res, { ok: true, time: now });
     return;
   }
@@ -2380,7 +3164,25 @@ async function api(req, res) {
     if (direct) result = command(user, token, client, cmd, b);
     else {
       const nonce = text(b.nonce, 80, false);
-      if (!s.recent[user.id]?.includes(nonce))
+      if (!s.recent[user.id]?.includes(nonce)) {
+        // 与 command() 的分发顺序一致地给这次 commit 打域标签。俱乐部解散后成员关系
+        // 不复存在，预先记下成员名单；移除/退出靠 target/actor + 现存成员判断即可。
+        const target = typeof b.id === "string" ? b.id : void 0;
+        let domain;
+        if (cmd === "create") domain = { kind: "create", actor: user.id, club: b.rules?.club };
+        else if (cmd === "favorite" || cmd === "handNote") domain = { kind: "self", actor: user.id };
+        else if (cmd.startsWith("club")) {
+          const c = s.clubs[b.club];
+          domain = {
+            kind: "club",
+            cmd,
+            actor: user.id,
+            target,
+            club: b.club,
+            users: cmd === "clubDelete" && c ? [...c.members] : []
+          };
+        } else if (b.room) domain = { kind: "room", cmd, actor: user.id, target, room: b.room };
+        else domain = { kind: "account", cmd, actor: user.id, target };
         result = commit(() => {
           const answer = command(user, token, client, cmd, b);
           const recent = s.recent[user.id] ??= [];
@@ -2388,9 +3190,466 @@ async function api(req, res) {
           if (recent.length > 120) recent.shift();
           return answer;
         });
+        recordTag(domain);
+      }
     }
   }
-  send(res, { ok: true, state: snapshot(user, client), result, recovery });
+  const state = snapshot(user, client);
+  client.sentView = client.room;
+  client.gen = commitGen;
+  client.lastFull = now;
+  send(res, { ok: true, state, result, recovery });
+}
+// ---- Admin backend (/admin.html + POST /admin/api) ----
+// Auth: RIVER_ADMIN_TOKEN env var, sent as x-admin-token header, compared in
+// constant time. No token configured -> every admin API call is refused.
+// Failed attempts are rate-limited per IP. Write actions are audit-logged
+// into s.adminAudit (persisted with the app state) and go through commit().
+var adminToken = process.env.RIVER_ADMIN_TOKEN || "";
+var adminFails = new Map();
+function adminAudit(action, target, params) {
+  const log = (s.adminAudit ??= []);
+  log.unshift({ when: Date.now(), action, target: String(target ?? ""), params: params ?? {} });
+  if (log.length > 500) log.length = 500;
+}
+function adminUserView(u) {
+  const online = [...crowd.values()].some((c) => c.id === u.id && Date.now() - c.last < 45e3);
+  const debtRooms = Object.values(s.rooms)
+    .filter((r) => (r.scores[u.id]?.insuranceDebt || 0) > 0)
+    .map((r) => ({ room: r.id, name: r.name, debt: r.scores[u.id].insuranceDebt }));
+  return {
+    id: u.id, name: u.name, since: u.since, disabled: !!u.disabled,
+    insuranceDebt: debtRooms.reduce((sum, x) => sum + x.debt, 0), debtRooms,
+    wallet: u.wallet, friends: u.friends?.length || 0,
+    phone: u.phone || "", mail: u.mail || "", hasPassword: !!u.password,
+    online, ledger: (u.ledger || []).slice(0, 10)
+  };
+}
+function adminRoomView(r) {
+  return {
+    id: r.id, name: r.name, owner: r.owner, ownerName: s.users[r.owner]?.name || "",
+    mode: r.rules.mode, club: r.rules.club || "", seats: r.seats.length,
+    started: r.started, closed: r.closed, paused: !!r.paused, stop: !!r.stop,
+    no: r.no, totalPot: r.totalPot, created: r.created,
+    handActive: !!(r.hand && !r.hand.end), pot: r.hand && !r.hand.end ? r.hand.pot : 0
+  };
+}
+// Insurance admin scan: archived hands (hands.at = hand start time),
+// most recent 2000 within the requested range. Flattened per-bet rows
+// from insuranceSummary; void bets (street never dealt) are excluded
+// from money stats and counted separately.
+function insuranceScan(range) {
+  const now = Date.now();
+  let since = 0;
+  if (range === "today") { const d = new Date(); d.setHours(0, 0, 0, 0); since = d.getTime(); }
+  else if (range === "7d") since = now - 7 * 864e5;
+  const rows = since
+    ? db.prepare("SELECT id,room,at,value FROM hands WHERE at>=? ORDER BY at DESC LIMIT 2000").all(since)
+    : db.prepare("SELECT id,room,at,value FROM hands ORDER BY at DESC LIMIT 2000").all();
+  const bets = [];
+  let insuredHands = 0, voidBets = 0;
+  for (const row of rows) {
+    let h;
+    try { h = JSON.parse(row.value); } catch { continue; }
+    const sum = h.insuranceSummary || [];
+    if (sum.length) insuredHands++;
+    const roomName = s.rooms[row.room]?.name || "";
+    for (const p of sum) {
+      for (const bet of p.bets || []) {
+        if (bet.void) { voidBets++; continue; }
+        bets.push({
+          hand: row.id, room: row.room, roomName, at: row.at,
+          id: p.id, name: p.name || s.users[p.id]?.name || "",
+          street: bet.street, outs: bet.outs, outCards: bet.outCards || [],
+          cover: bet.cover, premium: bet.premium, hit: !!bet.hit,
+          dealtCard: bet.dealtCard || null, payout: bet.payout || 0,
+          net: bet.net || 0, premiumPaidFrom: bet.premiumPaidFrom || "debt",
+          premiumPaidStack: bet.premiumPaidStack || 0,
+          premiumDebt: bet.premiumDebt || 0,
+          debtRemaining: bet.debtRemaining || 0
+        });
+      }
+    }
+  }
+  return { scanned: rows.length, insuredHands, voidBets, bets, since };
+}
+function insuranceDebtTotals() {
+  const rooms = Object.values(s.rooms);
+  return {
+    debt: rooms.reduce((sum, r) => sum + Object.values(r.scores).reduce((n, x) => n + (x.insuranceDebt || 0), 0), 0),
+    debtors: rooms.reduce((sum, r) => sum + Object.values(r.scores).filter((x) => (x.insuranceDebt || 0) > 0).length, 0),
+    debtRepaid: s.insuranceDebtStats?.repaid || 0,
+    debtWrittenOff: s.insuranceDebtStats?.writtenOff || 0
+  };
+}
+function insuranceRoomStates() {
+  return Object.values(s.rooms)
+    .sort((a, b2) => b2.created - a.created)
+    .slice(0, 200)
+    .map((r) => ({
+      id: r.id, name: r.name, mode: r.rules.mode,
+      insurance: !!r.rules.insurance, twice: !!r.rules.twice,
+      closed: !!r.closed, paused: !!r.paused,
+      ownerName: s.users[r.owner]?.name || ""
+    }));
+}
+async function adminApi(req, res) {
+  const ip = req.socket.remoteAddress || "";
+  if (!adminToken) {
+    send(res, { error: "后台未启用：请在启动服务端前设置环境变量 RIVER_ADMIN_TOKEN 并重启", disabled: true }, 503);
+    return;
+  }
+  const fail = adminFails.get(ip);
+  if (fail && fail.until > Date.now()) {
+    send(res, { error: "登录失败次数过多，请稍后再试" }, 429);
+    return;
+  }
+  const given = String(req.headers["x-admin-token"] || "");
+  const ok = given.length === adminToken.length &&
+    timingSafeEqual(Buffer.from(given), Buffer.from(adminToken));
+  if (!ok) {
+    const rec = fail && Date.now() - fail.first < 6e5 ? fail : { count: 0, first: Date.now(), until: 0 };
+    rec.count++;
+    if (rec.count >= 5) { rec.until = Date.now() + 5 * 6e4; rec.count = 0; rec.first = Date.now(); }
+    adminFails.set(ip, rec);
+    send(res, { error: "管理员令牌不正确" }, 401);
+    return;
+  }
+  adminFails.delete(ip);
+  requireThat(req.method === "POST" && req.headers["content-type"]?.startsWith("application/json"), "不支持的请求");
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    requireThat(length <= 65536, "内容过长");
+    chunks.push(chunk);
+  }
+  const b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+  const action = text(b.action, 30, false);
+  const page = Math.max(0, Math.min(1000, Number.isSafeInteger(b.page) ? b.page : 0));
+  const size = Math.max(1, Math.min(100, Number.isSafeInteger(b.size) ? b.size : 50));
+  const q = typeof b.q === "string" ? b.q.trim().slice(0, 40) : "";
+  let result;
+  if (action === "overview") {
+    const now = Date.now();
+    const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+    const todayHands = db.prepare("SELECT COUNT(*) AS n FROM hands WHERE at>=?").get(midnight.getTime()).n;
+    const totalHands = db.prepare("SELECT COUNT(*) AS n FROM hands").get().n;
+    // Insurance totals scan the most recent 2000 archived hands only.
+    const rows = db.prepare("SELECT value FROM hands ORDER BY at DESC LIMIT 2000").all();
+    let premium = 0, payout = 0, insuredHands = 0;
+    for (const row of rows) {
+      try {
+        const h = JSON.parse(row.value);
+        const sum = h.insuranceSummary || [];
+        if (sum.length) insuredHands++;
+        for (const row2 of sum) { premium += row2.premium || 0; payout += row2.payout || 0; }
+      } catch {}
+    }
+    const rooms = Object.values(s.rooms);
+    result = {
+      users: Object.keys(s.users).length,
+      online: new Set([...crowd.values()].filter((c) => now - c.last < 45e3).map((c) => c.id)).size,
+      clubs: Object.keys(s.clubs).length,
+      rooms: rooms.length,
+      roomsActive: rooms.filter((r) => !r.closed && r.hand && !r.hand.end).length,
+      roomsWaiting: rooms.filter((r) => !r.closed && !r.started).length,
+      todayHands, totalHands,
+      insurance: {
+        scanned: rows.length, insuredHands, premium, payout, systemNet: premium - payout,
+        debt: rooms.reduce((sum, r) => sum + Object.values(r.scores).reduce((n, x) => n + (x.insuranceDebt || 0), 0), 0),
+        debtors: rooms.reduce((sum, r) => sum + Object.values(r.scores).filter((x) => (x.insuranceDebt || 0) > 0).length, 0),
+        debtRepaid: s.insuranceDebtStats?.repaid || 0,
+        debtWrittenOff: s.insuranceDebtStats?.writtenOff || 0
+      }
+    };
+  } else if (action === "users") {
+    const all = Object.values(s.users)
+      .filter((u) => !q || u.id.includes(q) || (u.name || "").includes(q))
+      .sort((a, b2) => (b2.since || 0) - (a.since || 0));
+    result = { total: all.length, page, size, users: all.slice(page * size, page * size + size).map(adminUserView) };
+  } else if (action === "userDisable") {
+    const u = get(s.users, b.id, "用户不存在");
+    const disabled = !!b.disabled;
+    commit(() => {
+      u.disabled = disabled;
+      if (disabled) for (const [k, v] of Object.entries(s.sessions)) if (v.user === u.id) delete s.sessions[k];
+      adminAudit(disabled ? "userDisable" : "userEnable", u.id, { name: u.name });
+    });
+    recordTag({ kind: "auth", actor: u.id });
+    result = adminUserView(u);
+  } else if (action === "userWallet") {
+    const u = get(s.users, b.id, "用户不存在");
+    const coin = text(b.coin, 20, false);
+    requireThat(Object.hasOwn(u.wallet, coin), "币种不存在");
+    requireThat(Number.isSafeInteger(b.delta) && b.delta !== 0 && Math.abs(b.delta) <= 1e9, "调整数量无效");
+    const note = "后台调整" + (typeof b.note === "string" && b.note.trim() ? "：" + b.note.trim().slice(0, 60) : "");
+    commit(() => {
+      entry(u, coin, b.delta, note);
+      adminAudit("userWallet", u.id, { name: u.name, coin, delta: b.delta, note });
+    });
+    recordTag({ kind: "account", cmd: "profile", actor: u.id });
+    result = adminUserView(u);
+  } else if (action === "rooms") {
+    const all = Object.values(s.rooms)
+      .filter((r) => !q || r.id.includes(q) || (r.name || "").includes(q))
+      .sort((a, b2) => b2.created - a.created);
+    result = { total: all.length, rooms: all.slice(page * size, page * size + size).map(adminRoomView) };
+  } else if (action === "roomPause") {
+    const r = get(s.rooms, b.id, "房间不存在");
+    requireThat(!r.closed, "房间已关闭");
+    const now = Date.now();
+    commit(() => {
+      if (!r.paused) { r.pauseAt = now; r.paused = true; }
+      else {
+        const diff = now - r.pauseAt;
+        if (r.hand?.deadline) r.hand.deadline += diff;
+        if (r.deadline) r.deadline += diff;
+        if (r.next) r.next += diff;
+        if (r.started) r.pausedFor = (r.pausedFor || 0) + diff;
+        r.paused = false;
+        r.lastAuto = now;
+      }
+      adminAudit(r.paused ? "roomPause" : "roomResume", r.id, { name: r.name });
+    });
+    recordTag({ kind: "room", cmd: "pause", room: r.id });
+    result = adminRoomView(r);
+  } else if (action === "roomClose") {
+    const r = get(s.rooms, b.id, "房间不存在");
+    const now = Date.now();
+    commit(() => {
+      if (r.paused) {
+        const diff = now - r.pauseAt;
+        r.paused = false;
+        if (r.hand?.deadline) r.hand.deadline += diff;
+        if (r.deadline) r.deadline += diff;
+        if (r.started) r.pausedFor = (r.pausedFor || 0) + diff;
+      }
+      closeRoom(s, r, now);
+      adminAudit("roomClose", r.id, { name: r.name, stopAfterHand: !!r.stop, closed: !!r.closed });
+    });
+    recordTag({ kind: "room", cmd: "close", room: r.id });
+    result = adminRoomView(r);
+  } else if (action === "clubs") {
+    const all = Object.values(s.clubs)
+      .filter((c) => !q || c.id.includes(q) || (c.name || "").includes(q))
+      .sort((a, b2) => (b2.created || 0) - (a.created || 0));
+    result = {
+      total: all.length,
+      clubs: all.slice(page * size, page * size + size).map((c) => ({
+        id: c.id, name: c.name, owner: c.owner, ownerName: s.users[c.owner]?.name || "",
+        members: c.members.length, admins: c.admins.length, created: c.created,
+        rooms: Object.values(s.rooms).filter((r) => r.rules.club === c.id && !r.closed).length
+      }))
+    };
+  } else if (action === "clubMembers") {
+    const c = get(s.clubs, b.id, "俱乐部不存在");
+    result = {
+      id: c.id, name: c.name,
+      members: c.members.slice(0, 500).map((id) => ({
+        id, name: s.users[id]?.name || "", role: id === c.owner ? "owner" : c.admins.includes(id) ? "admin" : "member",
+        disabled: !!s.users[id]?.disabled
+      }))
+    };
+  } else if (action === "hands") {
+    const limit = Math.max(1, Math.min(100, Number.isSafeInteger(b.limit) ? b.limit : 50));
+    const rows = b.room
+      ? db.prepare("SELECT id,room,at,value FROM hands WHERE room=? ORDER BY at DESC LIMIT ?").all(String(b.room).slice(0, 20), limit * 4)
+      : db.prepare("SELECT id,room,at,value FROM hands ORDER BY at DESC LIMIT ?").all(limit * 4);
+    const list = [];
+    for (const row of rows) {
+      if (list.length >= limit) break;
+      if (q && !row.id.includes(q)) continue;
+      let h;
+      try { h = JSON.parse(row.value); } catch { continue; }
+      if (b.player && !h.players?.some((p) => p.id === b.player || (p.name || "").includes(String(b.player)))) continue;
+      list.push({
+        id: row.id, room: row.room, at: row.at, mode: h.rules?.mode, pot: h.pot,
+        players: (h.players || []).map((p) => ({ id: p.id, name: p.name, bot: !!p.bot })),
+        insurance: (h.insuranceSummary || []).map((x) => ({ id: x.id, name: x.name, premium: x.premium, payout: x.payout, net: x.net }))
+      });
+    }
+    result = { hands: list };
+  } else if (action === "hand") {
+    const row = handGet.get(String(b.id || ""));
+    requireThat(row, "手牌不存在");
+    const h = JSON.parse(row.value);
+    delete h.shoe;
+    result = { hand: h };
+  } else if (action === "debts") {
+    // Insurance premium debts live per room score; list every debtor row,
+    // optionally filtered by player id/name or room id/name.
+    const rows = [];
+    for (const r of Object.values(s.rooms)) {
+      for (const [uid, score] of Object.entries(r.scores)) {
+        const debt = score.insuranceDebt || 0;
+        if (!(debt > 0)) continue;
+        const u = s.users[uid];
+        const name = u?.name || score.name || "";
+        if (q && !uid.includes(q) && !name.includes(q) && !r.id.includes(q) && !(r.name || "").includes(q)) continue;
+        rows.push({
+          id: uid, name, room: r.id, roomName: r.name, debt,
+          since: score.insuranceDebtSince || 0, lastHand: score.lastHand || "",
+          net: score.net || 0, disabled: !!u?.disabled, roomClosed: !!r.closed
+        });
+      }
+    }
+    rows.sort((a, b2) => b2.debt - a.debt);
+    const byPlayer = {};
+    for (const row of rows) {
+      const agg = byPlayer[row.id] ??= { id: row.id, name: row.name, total: 0, rooms: 0 };
+      agg.total += row.debt; agg.rooms++;
+    }
+    result = {
+      total: rows.reduce((sum, x) => sum + x.debt, 0), debtors: Object.keys(byPlayer).length,
+      repaid: s.insuranceDebtStats?.repaid || 0,
+      writtenOff: s.insuranceDebtStats?.writtenOff || 0,
+      rows: rows.slice(0, 500),
+      byPlayer: Object.values(byPlayer).sort((a, b2) => b2.total - a.total).slice(0, 500)
+    };
+  } else if (action === "debtSettle") {
+    // Admin clears insurance premium debt for one player in one room.
+    // kind=repay: player repaid offline, admin confirms receipt (cash
+    // recovery). kind=writeoff: uncollectible, booked as bad debt.
+    // Either way score.net is untouched: the premium already counted in
+    // the player's net when the debt was incurred, so clearing the debt
+    // must not count it again.
+    const kind = b.kind === "writeoff" ? "writeoff" : b.kind === "repay" ? "repay" : "";
+    requireThat(kind, "处理方式无效");
+    const r = get(s.rooms, b.room, "房间不存在");
+    const uid = text(b.id, 80, false);
+    const score = r.scores[uid];
+    requireThat(score, "该玩家在此房间无战绩记录");
+    const note = typeof b.note === "string" ? b.note.trim().slice(0, 120) : "";
+    requireThat(kind !== "writeoff" || note, "核销必须填写备注（坏账原因）");
+    const debtBefore = score.insuranceDebt || 0;
+    requireThat(debtBefore > 0, "该玩家在此房间无保险欠款，当前欠款 0");
+    requireThat(Number.isSafeInteger(b.amount) && b.amount > 0, "金额无效");
+    requireThat(b.amount <= debtBefore, "金额超过当前欠款，当前欠款 " + debtBefore);
+    const amount = b.amount;
+    commit(() => {
+      // Re-check inside commit against the live balance.
+      const current = score.insuranceDebt || 0;
+      requireThat(amount <= current, "金额超过当前欠款，当前欠款 " + current);
+      score.insuranceDebt = current - amount;
+      if (!score.insuranceDebt) delete score.insuranceDebtSince;
+      const stats = s.insuranceDebtStats ??= { repaid: 0, writtenOff: 0 };
+      if (kind === "repay") stats.repaid = (stats.repaid || 0) + amount;
+      else stats.writtenOff = (stats.writtenOff || 0) + amount;
+      adminAudit(kind === "repay" ? "debtRepay" : "debtWriteoff", uid, {
+        name: s.users[uid]?.name || score.name || "", room: r.id, roomName: r.name,
+        amount, debtBefore: current, debtAfter: score.insuranceDebt, note
+      });
+    });
+    recordTag({ kind: "room", cmd: "debtSettle", room: r.id, actor: uid });
+    result = {
+      id: uid, room: r.id, kind, amount,
+      debtBefore, debtAfter: score.insuranceDebt || 0,
+      repaid: s.insuranceDebtStats?.repaid || 0,
+      writtenOff: s.insuranceDebtStats?.writtenOff || 0
+    };
+  } else if (action === "insuranceOverview") {
+    const range = ["today", "7d", "all"].includes(b.range) ? b.range : "all";
+    const scan = insuranceScan(range);
+    const premium = scan.bets.reduce((n, x) => n + x.premium, 0);
+    const payout = scan.bets.reduce((n, x) => n + x.payout, 0);
+    const hits = scan.bets.filter((x) => x.hit).length;
+    result = {
+      range, scanned: scan.scanned, insuredHands: scan.insuredHands,
+      purchases: scan.bets.length, hits,
+      hitRate: scan.bets.length ? Math.round(hits / scan.bets.length * 1000) / 10 : 0,
+      premium, payout, systemNet: premium - payout, voidBets: scan.voidBets,
+      ...insuranceDebtTotals(),
+      config: insuranceConfig(),
+      defaults: { odds: INSURANCE_ODDS_DEFAULT, cap: INSURANCE_ODDS_CAP_DEFAULT },
+      rooms: insuranceRoomStates()
+    };
+  } else if (action === "insuranceList" || action === "insuranceExport") {
+    const range = ["today", "7d", "all"].includes(b.range) ? b.range : "all";
+    const scan = insuranceScan(range);
+    const hitFilter = b.hit === "hit" ? true : b.hit === "miss" ? false : null;
+    const all = scan.bets.filter((x) =>
+      (hitFilter === null || x.hit === hitFilter) &&
+      (!q || x.hand.includes(q) || x.room.includes(q) || x.roomName.includes(q) ||
+        x.id.includes(q) || x.name.includes(q)));
+    if (action === "insuranceExport") {
+      result = { total: all.length, scanned: scan.scanned, rows: all.slice(0, 5000) };
+    } else {
+      result = {
+        total: all.length, scanned: scan.scanned, page, size,
+        rows: all.slice(page * size, page * size + size)
+      };
+    }
+  } else if (action === "insurancePlayers") {
+    const range = ["today", "7d", "all"].includes(b.range) ? b.range : "all";
+    const scan = insuranceScan(range);
+    const byPlayer = {};
+    for (const x of scan.bets) {
+      const agg = byPlayer[x.id] ??= {
+        id: x.id, name: x.name, premium: 0, payout: 0, net: 0,
+        purchases: 0, hits: 0, debt: 0
+      };
+      agg.premium += x.premium; agg.payout += x.payout; agg.net += x.net;
+      agg.purchases++; if (x.hit) agg.hits++;
+      if (!agg.name) agg.name = x.name;
+    }
+    // Current debt is live state, independent of the scan range.
+    for (const r of Object.values(s.rooms)) {
+      for (const [uid, score] of Object.entries(r.scores)) {
+        if (!(score.insuranceDebt > 0)) continue;
+        const agg = byPlayer[uid] ??= {
+          id: uid, name: s.users[uid]?.name || score.name || "",
+          premium: 0, payout: 0, net: 0, purchases: 0, hits: 0, debt: 0
+        };
+        agg.debt += score.insuranceDebt;
+      }
+    }
+    const sortKey = ["premium", "payout", "net", "purchases", "debt"].includes(b.sort) ? b.sort : "premium";
+    const all = Object.values(byPlayer)
+      .filter((x) => !q || x.id.includes(q) || x.name.includes(q))
+      .sort((a, b2) => b2[sortKey] - a[sortKey]);
+    result = {
+      scanned: scan.scanned, total: all.length, page, size,
+      players: all.slice(page * size, page * size + size)
+    };
+  } else if (action === "insuranceOddsUpdate" || action === "insuranceOddsReset") {
+    let odds, cap;
+    if (action === "insuranceOddsReset") {
+      odds = INSURANCE_ODDS_DEFAULT.slice();
+      cap = INSURANCE_ODDS_CAP_DEFAULT;
+    } else {
+      requireThat(Array.isArray(b.odds) && b.odds.length === 15, "赔率表必须为 15 个数值（1-15 张 outs）");
+      odds = b.odds.map((x) => Math.round(Number(x) * 10000) / 10000);
+      cap = Math.round(Number(b.cap) * 10000) / 10000;
+      requireThat(odds.every((x) => Number.isFinite(x) && x > 0 && x <= 1000), "赔率必须为 0-1000 的正数");
+      requireThat(Number.isFinite(cap) && cap > 0 && cap <= 1000, "封顶赔率必须为 0-1000 的正数");
+      requireThat(odds.every((x, i) => i === 0 || x <= odds[i - 1]),
+        "赔率必须随 outs 张数递减（允许相等）");
+      requireThat(cap <= odds[14], "封顶赔率不能高于 15 张 outs 的赔率");
+    }
+    const before = insuranceConfig();
+    commit(() => {
+      const cfg = s.insuranceConfig ??= { enabled: true };
+      cfg.odds = odds; cfg.cap = cap;
+      adminAudit(action, "insurance", {
+        before: { odds: before.odds, cap: before.cap }, after: { odds, cap }
+      });
+    });
+    result = { config: insuranceConfig() };
+  } else if (action === "insuranceToggle") {
+    const enabled = !!b.enabled;
+    commit(() => {
+      const cfg = s.insuranceConfig ??= {};
+      cfg.enabled = enabled;
+      adminAudit(enabled ? "insuranceEnable" : "insuranceDisable", "insurance", { enabled });
+    });
+    result = { config: insuranceConfig() };
+  } else if (action === "audit") {
+    result = { audit: (s.adminAudit || []).slice(0, 200) };
+  } else {
+    requireThat(false, "未知后台操作");
+  }
+  send(res, { ok: true, result });
 }
 var mime = {
   ".html": "text/html; charset=utf-8",
@@ -2404,16 +3663,28 @@ var mime = {
   ".woff2": "font/woff2",
   ".ico": "image/x-icon"
 };
+var staticCache = /* @__PURE__ */ new Map();
 async function serve(req, res) {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
+  const isAdminPage = ["/admin.html", "/insurance.html"].includes((req.url || "").split("?")[0]);
   res.setHeader(
     "Content-Security-Policy",
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+    "default-src 'self'; style-src 'self' 'unsafe-inline';" +
+      (isAdminPage ? " script-src 'unsafe-inline';" : "") +
+      " img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
   );
   try {
     const url = new URL(req.url || "/", "http://localhost");
+    if (url.pathname === "/events") {
+      sseEvents(req, res, url); // PERF3：SSE 信号端点（只读，内部自带 try/catch 降级）
+      return;
+    }
+    if (url.pathname === "/admin/api") {
+      await adminApi(req, res);
+      return;
+    }
     if (url.pathname === "/api") {
       await api(req, res);
       return;
@@ -2423,16 +3694,39 @@ async function serve(req, res) {
       return;
     }
     const path = resolve(web, "." + decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname));
-    if (!path.startsWith(web + sep) || !existsSync(path) || !statSync(path).isFile() || !mime[extname(path)]) {
+    const stat = path.startsWith(web + sep) && existsSync(path) ? statSync(path) : null;
+    if (!stat || !stat.isFile() || !mime[extname(path)]) {
       res.writeHead(404).end();
       return;
     }
-    res.setHeader("Content-Type", mime[extname(path)]);
+    const ext = extname(path);
+    res.setHeader("Content-Type", mime[ext]);
+    // 带版本号 query（?v= / ?table=）或 assets/ 下的文件内容不变，给长缓存；
+    // index.html 等无版本号文件保持 no-cache，保证发版后能拿到新入口。
+    const versioned = url.searchParams.has("v") || url.searchParams.has("table");
     res.setHeader(
       "Cache-Control",
-      path.includes(sep + "assets" + sep) ? "public, max-age=31536000, immutable" : "no-cache"
+      versioned || path.includes(sep + "assets" + sep) ? "public, max-age=31536000, immutable" : "no-cache"
     );
-    res.end(readFileSync(path));
+    // 静态文件内存缓存（key 含 mtime+size，文件更新自动失效），文本类资源预压缩一次后复用。
+    const key = path + "|" + stat.mtimeMs + "|" + stat.size;
+    let entry = staticCache.get(key);
+    if (!entry) {
+      if (staticCache.size >= 64) staticCache.clear();
+      entry = { raw: readFileSync(path), gz: null };
+      staticCache.set(key, entry);
+    }
+    const compressible = [".js", ".css", ".html", ".svg"].includes(ext) && entry.raw.length > 1024;
+    if (compressible && String(req.headers["accept-encoding"]).includes("gzip")) {
+      if (!entry.gz) entry.gz = gzipSync(entry.raw, { level: 6 });
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.setHeader("Content-Length", entry.gz.length);
+      res.end(entry.gz);
+    } else {
+      res.setHeader("Content-Length", entry.raw.length);
+      res.end(entry.raw);
+    }
   } catch (e) {
     if (!res.headersSent)
       send(
@@ -2460,9 +3754,17 @@ server.listen(port, host, () => {
   if (onLan) onLan.listen(port, lan, () => console.log("\u540C\u4E00\u5C40\u57DF\u7F51\u7684\u724C\u53CB\u53EF\u6253\u5F00 " + inviteOrigin));
 });
 function shutdown() {
+  try {
+    sseShutdown(); // PERF3：关所有 SSE 连接与定时器
+  } catch {}
   server.close();
   onLan?.close();
   clearInterval(beat);
+  try {
+    if (savePending) flushSave();
+  } catch (e) {
+    console.error(e);
+  }
   db.close();
   process.exit(process.exitCode || 0);
 }

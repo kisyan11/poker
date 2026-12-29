@@ -64,7 +64,9 @@ function profileFor(p) {
 
 // ---------- 对手倾向学习 ----------
 const opponentMemory = new Map(); // id -> stats
-let lastSnapshot = null;
+// 快照与待推断的最终弃牌都按 bot 自己的 id 分开存:同一进程里多个 bot、
+// 多个房间交错行动时,不能拿别的 bot/房间的决策来推断本桌对手的动作。
+const lastSnapshots = new Map(); // heroId -> snapshot(无 h.moves 时的兜底)
 let activeAdjustment = null;
 
 function blankStats() {
@@ -82,6 +84,12 @@ function statsFor(id) {
   return opponentMemory.get(id);
 }
 const playerKey = (q) => q?.id ?? q?.name ?? null;
+// 按 bot id 存的临时状态设上限,房间开得再多也不会无限膨胀(删最旧的)。
+function setBounded(map, key, value, cap = 500) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > cap) map.delete(map.keys().next().value);
+}
 
 // ---------- 记忆持久化（文件）----------
 // 默认写到 bot.mjs 同目录 bot-memory.json。BOT_MEMORY_FILE 可改路径，off 关闭。
@@ -212,7 +220,8 @@ export function observeShowdown(event, rankHand) {
 
 export function resetOpponentMemory() {
   opponentMemory.clear();
-  lastSnapshot = null;
+  lastSnapshots.clear();
+  pendingFinalFolds.clear();
   handLearnState.clear();
 }
 export function exportOpponentMemory() {
@@ -297,7 +306,7 @@ const ADJ = () => activeAdjustment || {
 // 精确学习：服务端 h.moves 是本手公开动作历史，增量处理每个动作一次。
 // 相比快照推断，这能看到 bot 行动前发生的弃牌/入池，倾向统计无选择偏差。
 const handLearnState = new Map(); // handId -> {index, price, bets, vpip, pfr}
-let pendingFinalFold = null; // 我下注后牌局结束、对手动作不在 moves 里的情况
+const pendingFinalFolds = new Map(); // heroId -> 我下注后牌局结束、对手动作不在 moves 里的情况
 function learnFromMoves(h) {
   if (!T().learning || !Array.isArray(h.moves)) return false;
   const handKey = h.id ?? `${h.no}-${h.when}`;
@@ -357,6 +366,8 @@ function learnFromMoves(h) {
 // 没有 bet/stack 时只能学到弃牌与入池等粗粒度倾向。
 function observeSnapshot(h, p, opt) {
   if (!T().learning) return;
+  const heroId = playerKey(p);
+  const prev = heroId != null ? lastSnapshots.get(heroId) : null;
   const board = h.boards?.[0] || [];
   const players = new Map();
   for (const q of h.players || []) {
@@ -374,9 +385,8 @@ function observeSnapshot(h, p, opt) {
   const snap = {
     street: h.street, pot: h.pot || 0, boardLen: board.length,
     target: opt?.target ?? 0, players,
-    handFlags: lastSnapshot?.handFlags || new Map()
+    handFlags: prev?.handFlags || new Map()
   };
-  const prev = lastSnapshot;
   const bb = h.bb || 1;
   const foldedCount = [...players.values()].filter((q) => q.folded).length;
   const prevFolded = prev ? [...prev.players.values()].filter((q) => q.folded).length : 0;
@@ -419,7 +429,7 @@ function observeSnapshot(h, p, opt) {
       }
       snap.handFlags.set(id, flags);
     }
-    lastSnapshot = snap;
+    if (heroId != null) setBounded(lastSnapshots, heroId, snap);
     return;
   }
   for (const [id, cur] of players) {
@@ -459,7 +469,7 @@ function observeSnapshot(h, p, opt) {
       st.checks++;
     }
   }
-  lastSnapshot = snap;
+  if (heroId != null) setBounded(lastSnapshots, heroId, snap);
 }
 
 
@@ -996,16 +1006,17 @@ function decideInternal(h, p, opt, rankHand) {
     maybeSaveMemory();
     // 上一手我下注后没再被询问就进入新一手：当时未弃牌的对手弃牌了
     // （河牌被跟注摊牌无法区分，故河牌不推断；all-in 同理）。
-    if (pendingFinalFold && h.id !== pendingFinalFold.handId) {
-      if (pendingFinalFold.kind === "raise" && !pendingFinalFold.allIn
-          && pendingFinalFold.street < 3) {
-        for (const id of pendingFinalFold.oppIds) {
+    const heroId = playerKey(p);
+    const pending = heroId != null ? pendingFinalFolds.get(heroId) : null;
+    if (pending && h.id !== pending.handId) {
+      if (pending.kind === "raise" && !pending.allIn && pending.street < 3) {
+        for (const id of pending.oppIds) {
           const st = statsFor(id);
           touchStats(st);
           st.folds++; st.facedBet++; st.foldToBet++;
         }
       }
-      pendingFinalFold = null;
+      pendingFinalFolds.delete(heroId);
     }
     if (!learnFromMoves(h)) observeSnapshot(h, p, opt);
   } catch { /* 学习失败不影响决策 */ }
@@ -1021,18 +1032,21 @@ function decideInternal(h, p, opt, rankHand) {
     // 任何异常都退回最保守的合法动作，不让陪练卡死牌局。
     action = opt.call > 0 ? { kind: "fold", amount: 0 } : { kind: "check", amount: 0 };
   }
-  if (lastSnapshot) {
-    lastSnapshot.heroId = playerKey(p);
-    lastSnapshot.heroAction = action;
-    lastSnapshot.heroAllIn = action.kind === "raise" && action.amount >= opt.max;
+  const snap = playerKey(p) != null ? lastSnapshots.get(playerKey(p)) : null;
+  if (snap) {
+    snap.heroId = playerKey(p);
+    snap.heroAction = action;
+    snap.heroAllIn = action.kind === "raise" && action.amount >= opt.max;
   }
-  pendingFinalFold = {
-    handId: h.id, kind: action.kind, street: h.street,
-    allIn: action.kind === "raise" && action.amount >= opt.max,
-    oppIds: (h.players || [])
-      .filter((q) => playerKey(q) !== playerKey(p) && !q.folded)
-      .map((q) => playerKey(q))
-  };
+  if (playerKey(p) != null) {
+    setBounded(pendingFinalFolds, playerKey(p), {
+      handId: h.id, kind: action.kind, street: h.street,
+      allIn: action.kind === "raise" && action.amount >= opt.max,
+      oppIds: (h.players || [])
+        .filter((q) => playerKey(q) !== playerKey(p) && !q.folded)
+        .map((q) => playerKey(q))
+    });
+  }
   return action;
 }
 

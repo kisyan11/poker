@@ -91,14 +91,20 @@ function load(name) {
     .finally(() => loading.delete(name))
 }
 
+// 只预加载高频核心音效；语音类（voice-*）首次播放时由 playGameSound 按需加载。
+// preloaded 保证整个会话只预加载一次（音效关闭时调用不置位，开启后仍可预加载）。
+let preloaded = false
+const coreSounds = ['deal-card','board-card','flop-card','street-card','player-turn',
+  'chips-to-pot','chips-to-table','check','fold','time-warning','time-over']
 export function preloadGameSounds(enabled = true) {
-  if (!enabled || typeof Audio === 'undefined') return
+  if (!enabled || preloaded || typeof Audio === 'undefined') return
+  preloaded = true
   const ctx = makeContext()
   if (ctx) {
-    for (const name of Object.keys(files)) load(name)
+    for (const name of coreSounds) load(name)
     return
   }
-  for (const name of Object.keys(files)) {
+  for (const name of coreSounds) {
     if (media.has(name)) continue
     const audio = new Audio(urlFor(files[name]))
     audio.preload = 'auto'

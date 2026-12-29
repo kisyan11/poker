@@ -1,6 +1,6 @@
-import {liveTable} from './live-table.js?v=27'
+import {liveTable} from './live-table.js?v=30'
 import {rebuyView} from './rebuy.js?v=13'
-import {playGameSound,preloadGameSounds} from './game-audio.js?v=7'
+import {playGameSound,preloadGameSounds} from './game-audio.js?v=8'
 // Shared components for the portable React client. Keep all room commands in the app.
 export function tableView({React, useRoom, translate: t, useDialog, Drawer,
   Chat, clock, formatClock, blindText, copy, Lock, Chip, Smile, Avatar, Back, Plus, format, cardName}) {
@@ -109,8 +109,16 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
       el('span',null,display),
       room.paused&&el('small',{className:'rf-paused'},t('已暂停')))
   }
-  function Center({room,invite,showScore,pot}) {
-    const {tell}=useRoom()
+  // Center 本体不订阅 context：tell 由外层 Center 以 props 传入（bundle 里
+  // tell 是 useCallback 稳定引用），再 memo。否则 context 每秒换新（now tick）
+  // 会绕过 memo 让品牌/底池/房间信息整块陪跑。内部 Clock 自己订阅 now，
+  // memo 挡不住它、也不该挡：剩余时间/升盲倒计时照常每秒更新。
+  // 比较字段 = CenterView 与 Clock 实际读到的全部 room 字段：Clock 拿到的是
+  // memo 保留的旧 room 对象，clock() 读的 paused/pauseAt/started/pausedFor/
+  // deadline/level/stop/rules.minutes/levelMinutes 任一变化都必须放行，
+  // 否则时钟会用旧参数算。invite 闭包捕获 room.name/id/count，一并比较；
+  // showScore 只切抽屉、不捕获房间数据，不比引用。
+  function CenterView({room,invite,showScore,pot,tell}) {
     const rules=room.hand&&room.rules.mode==='sng'?{...room.rules,bb:room.hand.bb,sb:room.hand.bb/2}:room.rules
     return el(React.Fragment,null,
       el('button',{className:'rf-pot',onClick:showScore,'aria-label':t('总底池')+(pot!=null?' '+pot:'')},el('span',null,pot??t('总底池'))),
@@ -128,6 +136,24 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
           el(Clock,{room,inline:true})),
         el('span',{className:'limit'},'<'+room.name+'>'),
         el('button',{onClick:invite,title:t('邀请好友')},location.host)))
+  }
+  const CenterMemo=React.memo(CenterView,(a,b)=>{
+    const ra=a.room,rb=b.room
+    return a.pot===b.pot&&a.tell===b.tell&&
+      ra.id===rb.id&&ra.name===rb.name&&ra.count===rb.count&&
+      ra.closed===rb.closed&&ra.paused===rb.paused&&ra.pauseAt===rb.pauseAt&&
+      ra.started===rb.started&&ra.pausedFor===rb.pausedFor&&
+      ra.deadline===rb.deadline&&ra.level===rb.level&&ra.stop===rb.stop&&
+      !!ra.hand===!!rb.hand&&ra.hand?.bb===rb.hand?.bb&&
+      ra.rules.mode===rb.rules.mode&&ra.rules.sb===rb.rules.sb&&
+      ra.rules.bb===rb.rules.bb&&ra.rules.ante===rb.rules.ante&&
+      ra.rules.straddle===rb.rules.straddle&&
+      ra.rules.minutes===rb.rules.minutes&&
+      ra.rules.levelMinutes===rb.rules.levelMinutes
+  })
+  function Center(props) {
+    const {tell}=useRoom()
+    return el(CenterMemo,{...props,tell})
   }
   const {Live,LiveActions,presetAmount,roundResult,canReveal}=liveTable({React,useRoom,translate:t,Avatar,Back,Plus,format,cardName,Center,seatPosition})
   function RunoutButtons({room,busy}) {
@@ -148,6 +174,143 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
       el('button',{className:'table-action fold',disabled,onClick:()=>vote(false)},t('发一次')),
       el('button',{className:'table-action call',disabled,onClick:()=>vote(true)},t('发两次')))
   }
+
+  // Insurance picker: classic fixed-odds insurance. Offered to the leader
+  // of the largest pot during an all-in runout, judged fresh each street:
+  // the flop buyer who still leads on the turn may continue (outs and
+  // premium recalculated), and if overtaken the new leader is offered
+  // instead. The player
+  // picks outs and a cover amount (up to the largest pot); premium =
+  // ceil(cover / odds(selected outs)). Optional split buying divides the
+  // selected outs into two groups, each insured for the full cover amount
+  // at its own odds. Server revalidates and reprices everything.
+  function InsurancePanel({room}) {
+    const {api,now}=useRoom()
+    const offer=room.insurance
+    const hand=room.hand
+    const maxCover=offer.maxCover??offer.cover
+    const [picked,setPicked]=useState(()=>new Set(offer.outCards||[]))
+    const [cover,setCover]=useState(maxCover)
+    const [split,setSplit]=useState(false)
+    const [sending,setSending]=useState(false)
+    const seconds=Math.max(0,Math.ceil((hand.deadline-now)/1000))
+    // Legacy server (pre-perf9) offers have no outCards/street/maxCover:
+    // they only quote on the turn with cover=min(spent). Detect that shape
+    // and fall back to a simple buy/decline panel using the server-quoted
+    // outs/premium instead of rendering an empty picker with premium 0.
+    // The fix for the full picker is restarting the server on the new
+    // server.mjs; this fallback only keeps mixed deployments usable.
+    const legacy=!Array.isArray(offer.outCards)||!offer.outCards.length
+    const boardLen=hand.boards?.[0]?.length||offer.street||4
+    const title=offer.continuation?'继续投保（保河牌）':
+      offer.overtaken?'被反超·领先方保险（保河牌）':
+      boardLen===3?'翻牌圈保险（保转牌）':'转牌圈保险（保河牌）'
+    const chosen=(offer.outCards||[]).filter(c=>picked.has(c))
+    const oddsTable=offer.odds||[0,30,16,10,8,6,5,4,3.5,3,2.5,2.2,2,1.8,1.6,1.4]
+    const oddsFor=n=>n>15?(offer.oddsCap??1.4):oddsTable[n]
+    const premiumFor=(n,c)=>n&&c>0?Math.ceil(c/oddsFor(n)):0
+    const coverInt=Math.max(0,Math.min(maxCover,Math.floor(cover)||0))
+    const canSplit=split&&chosen.length>=2
+    const half=Math.ceil(chosen.length/2)
+    const groups=canSplit?[chosen.slice(0,half),chosen.slice(half)]:[chosen]
+    const premium=groups.reduce((sum,g)=>sum+premiumFor(g.length,coverInt),0)
+    const wholePremium=premiumFor(chosen.length,coverInt)
+    const chance=offer.unknown?Math.round(chosen.length/offer.unknown*1000)/10:0
+    // Premium payment preview: chips behind first, shortfall becomes
+    // insurance debt collected at settle / from the next buy-in.
+    const myScore=(room.scores||[]).find(x=>x.id===offer.id)
+    const myDebt=myScore?.insuranceDebt||0
+    const myStack=offer.buyerStack??hand.players?.find(x=>x.id===offer.id)?.stack??0
+    const payFromStack=Math.min(myStack,premium)
+    const payDebt=premium-payFromStack
+    const suitMark={s:'\u2660',h:'\u2665',d:'\u2666',c:'\u2663'}
+    async function send(buy) {
+      if(sending) return
+      setSending(true)
+      try {
+        await api('insure',{room:room.id,hand:hand.id,buy,
+          purchases:buy?groups.map(g=>({outs:g,cover:coverInt})):undefined})
+      } finally { setSending(false) }
+    }
+    function toggle(card) {
+      setPicked(prev=>{
+        const next=new Set(prev)
+        if(next.has(card)) next.delete(card); else next.add(card)
+        return next
+      })
+    }
+    if(legacy) return el('section',{className:'rf-insurance',role:'dialog','aria-label':t('保险')},
+      el('header',null,el('strong',null,t(title)),el('span',null,seconds+'s')),
+      el('p',{className:'rf-insurance-summary'},
+        t('反超')+' '+(offer.outs||0)+' '+t('张')+' · '+t('保障')+' '+format(offer.cover||0)+
+        ' · '+t('保费')+' '+format(offer.premium||0)),
+      el('p',{className:'rf-insurance-meta'},
+        t('服务端保险为旧版（仅转牌报价），请重启服务端后刷新以启用翻牌圈报价与挑选 outs')),
+      el('div',{className:'rf-insurance-actions'},
+        el('button',{type:'button',className:'table-action fold',disabled:sending,
+          onClick:()=>send(false)},t('不投保')),
+        el('button',{type:'button',className:'table-action call',
+          disabled:sending||now>=hand.deadline,
+          onClick:()=>send(true)},t('购买保险')+' '+format(offer.premium||0))))
+    return el('section',{className:'rf-insurance',role:'dialog','aria-label':t('保险')},
+      el('header',null,
+        el('strong',null,t(title)),
+        el('span',null,seconds+'s')),
+      el('p',{className:'rf-insurance-summary'},
+        t('自动计算：反超')+' '+(offer.outCards||[]).length+' '+t('张')+
+        ' · '+t('已选')+' '+chosen.length+' '+t('张')+
+        (chosen.length?' · '+t('赔率')+' 1:'+oddsFor(chosen.length):'')+
+        ' · '+t('所需保费')+' '+format(premium)),
+      el('p',{className:'rf-insurance-meta'},
+        t('最大底池')+' '+format(maxCover)+
+        (offer.aliveCount>2?' · '+t('多人全下')+' '+offer.aliveCount+' '+t('人'):'')+
+        ' · '+t('反超概率')+' '+chance+'%（'+t('未知牌')+' '+offer.unknown+'）'),
+      offer.prevOuts!=null&&el('p',{className:'rf-insurance-meta'},
+        t('上街')+' '+offer.prevOuts+' '+t('张outs')+' → '+t('本街')+' '+(offer.outCards||[]).length+' '+t('张')+
+        ((offer.outCards||[]).length>offer.prevOuts?'（'+t('outs增加，保费已重算')+'）':
+         (offer.outCards||[]).length<offer.prevOuts?'（'+t('outs减少，保费已重算')+'）':'（'+t('outs未增加')+'）')+
+        (offer.prevBought?' · '+t(offer.prevHit?'上街保险已命中':'上街保险未命中'):'')), 
+      el('div',{className:'rf-insurance-outs'},
+        (offer.outCards||[]).map(card=>el('button',{
+          key:card,type:'button',
+          className:'rf-insurance-card suit-'+card[1]+(picked.has(card)?' picked':''),
+          'aria-pressed':picked.has(card),
+          'aria-label':cardName(card),
+          onClick:()=>toggle(card)
+        },(card[0]==='T'?'10':card[0])+suitMark[card[1]]))),
+      el('div',{className:'rf-insurance-cover'},
+        [25,50,75,100].map(pct=>el('button',{key:pct,type:'button',
+          className:'rf-insurance-tier'+(coverInt===Math.floor(maxCover*pct/100)?' picked':''),
+          onClick:()=>setCover(Math.floor(maxCover*pct/100))},pct+'%')),
+        el('input',{type:'number',min:1,max:maxCover,value:cover,
+          'aria-label':t('保障额'),
+          onChange:e=>setCover(e.target.value)})),
+      el('label',{className:'rf-insurance-split'},
+        el('input',{type:'checkbox',checked:split,disabled:chosen.length<2,
+          onChange:e=>setSplit(e.target.checked)}),
+        t('拆分购买（两组各保全额）')),
+      canSplit&&el('p',{className:'rf-insurance-meta'},
+        groups.map((g,i)=>t('第')+(i+1)+t('组')+' '+g.length+' '+t('张')+
+          ' 1:'+oddsFor(g.length)+' · '+t('保费')+' '+format(premiumFor(g.length,coverInt))).join('；')+
+        ' · '+t('整买保费')+' '+format(wholePremium)),
+      el('p',{className:'rf-insurance-meta'},
+        t('保障')+' '+format(coverInt)+(canSplit?' ×2':'')+
+        ' · '+t('命中赔付')+' '+format(coverInt)+
+        ' · '+t('总保费')+' '+format(premium)),
+      el('p',{className:'rf-insurance-meta'},
+        t('保费支付')+'：'+(payDebt>0?
+          (payFromStack>0?t('身后筹码扣')+' '+format(payFromStack)+' · ':'')+
+          t('不足部分记保险欠款')+' '+format(payDebt)+'（'+t('结算时先抵扣本手所得，未清下次带入抵扣，筹码不会为负')+'）':
+          t('身后筹码扣除')+' '+format(payFromStack))+
+        (myDebt>0?' · '+t('当前欠款')+' '+format(myDebt):'')),
+      el('div',{className:'rf-insurance-actions'},
+        el('button',{type:'button',className:'table-action fold',disabled:sending,
+          onClick:()=>send(false)},t('不投保')),
+        el('button',{type:'button',className:'table-action call',
+          disabled:sending||!chosen.length||coverInt<=0||now>=hand.deadline,
+          onClick:()=>send(true)},t(offer.continuation?'继续投保':'购买保险')+' '+format(premium))))
+  }
+
   function Tools({room,seat,open,invite,buy,pending,playing,actions,status,...controls}) {
     const {me,help,now,api}=useRoom()
     const seatIds=React.useRef(null)
@@ -195,13 +358,15 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
           el('path',{d:'M2 7Q12 7 20 2Q28 7 38 7V22Q38 38 20 44Q2 38 2 22Z',fill:'#38e2dc',stroke:'#63fff3'}),
           el('path',{d:'M5 10Q15 9 20 5V22H5ZM20 22H35Q35 35 20 41Z',fill:'#efffff'}))),
       live&&!room.hand.runout&&!player.folded&&player.stack>0&&el(LiveActions,{room,player,...controls}),
+      room.insurance?.id===me.id&&!room.paused&&!room.closed&&
+        el(InsurancePanel,{key:room.hand.id+'-'+room.insurance.street,room}),
       el('footer',{className:'rf-bottom'+(showActions?' with-actions':'')},
         el('div',{className:'rf-row'},
           icon('rank','实时排名',()=>open('ranking')),
           icon('message','牌桌聊天',()=>open('chat')),
           el('div',{className:'rf-status'},returning?
             el('button',{className:'rf-return',type:'button',onClick:()=>api('away',{room:room.id})},t('回到牌桌')):
-            vote?el('span',{className:'turn-hint lt-run-hint'},t(canChoose?'全下后发两次？':'等待全下玩家选择'),' · ',seconds,'s'):
+            vote?el('span',{className:'turn-hint lt-run-hint'},t(canChoose?'是否发两次？需全员同意':'等待其他玩家确认发两次'),' · ',seconds,'s'):
             showActions?status:null),
           icon('smile','选择表情',()=>open('faces'))),
         showActions&&el('div',{className:'game-buttons'},canChoose?

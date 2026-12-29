@@ -131,6 +131,9 @@
 .lt-controls .lt-round.fold {background:linear-gradient(90deg,#802436,#f8304b)}
 .lt-controls .lt-round.fold::before {content:"";position:absolute;inset:0;background:conic-gradient(#ffffff14 calc(360deg - var(--remaining)),#00152d33 0);border-radius:inherit}
 .lt-controls .pre-action.lt-round {background:linear-gradient(135deg,#b6b6b6,#838987);font-size:max(9px,calc(2.35 * var(--u)))}
+/* 乐观已行动：与加注按钮同位同尺寸，确认后被预行动/下一轮按钮替换 */
+.lt-controls .lt-round.acted {top:76.35%;left:50%;width:max(40px,calc(12.1 * var(--u)));background:linear-gradient(145deg,#24a8f3,#0095df 78%);opacity:.88}
+.lt-controls .lt-round.acted b {font-weight:400;font-size:1.32em}
 .lt-controls .pre-action.lt-round[aria-pressed=true] {background:linear-gradient(135deg,#00c591,#009578);box-shadow:inset 0 0 0 2px #8fffea}
 .lt-presets {position:absolute;top:64.15%;left:50%;translate:-50% 0;display:flex;align-items:flex-start;gap:calc(3.4 * var(--u))}
 .lt-presets button {display:flex;flex-direction:column;gap:.48cqw;line-height:1.15;min-height:0;width:calc(7.5 * var(--u));translate:0 -3.75cqw}
@@ -447,3 +450,8 @@
 /* 暂离时的手牌内“回到牌桌”按钮 */
 .river-room .rf-return {pointer-events:auto;cursor:pointer;border:0;padding:.22em .9em;border-radius:999px;background:linear-gradient(#ffe7a0,#ffc84f);color:#462d04;font-weight:700;font-size:max(11px,2.6cqw);line-height:1.35;white-space:nowrap;box-shadow:0 .12cqw .38cqw #001a1470,inset 0 0 0 1px #fff5cda0}
 .river-room .rf-return:hover {filter:brightness(1.05)}
+
+/* 移动端（触屏）去掉高频元素的 drop-shadow 滤镜，降低重绘成本；桌面视觉不变。 */
+@media (pointer:coarse) {
+  .lt-chip,.lt-award,.lt-reveal-card.shown .lt-card {filter:none}
+}

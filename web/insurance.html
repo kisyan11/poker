@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>河畔牌友 · 保险管理</title>
+<style>
+body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#0e2a33;color:#e8f4f6}
+header{display:flex;align-items:center;gap:12px;padding:12px 16px;background:#0a1f26;position:sticky;top:0;z-index:2}
+header h1{font-size:17px;margin:0;flex:1}
+header a{color:#7fe3cf;text-decoration:none;border:1px solid #256173;border-radius:8px;padding:6px 12px;background:#16414f}
+nav{display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px 0}
+nav button{background:#16414f;color:#cfe9ee;border:1px solid #256173;border-radius:8px;padding:7px 14px;cursor:pointer}
+nav button.on{background:#1f7a6d;color:#fff;border-color:#1f7a6d}
+main{padding:14px 16px 40px;max-width:1180px;margin:0 auto}
+.card{background:#123642;border:1px solid #1e4f5e;border-radius:12px;padding:14px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:#0f2f3a;border-radius:10px;padding:12px}
+.stat b{display:block;font-size:24px;color:#7fe3cf}
+.stat span{font-size:12px;color:#9fc3cb}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 8px;border-bottom:1px solid #1e4f5e;text-align:left;vertical-align:top;word-break:break-all}
+th{color:#9fc3cb;font-weight:600}
+input,select{background:#0a1f26;color:#e8f4f6;border:1px solid #256173;border-radius:8px;padding:8px 10px}
+input[type=number]{width:90px}
+button.act{background:#1f7a6d;color:#fff;border:0;border-radius:8px;padding:6px 12px;cursor:pointer;margin:2px}
+button.warn{background:#8a4b1d}button.danger{background:#8a2b2b}button.ghost{background:#16414f}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.err{color:#ffb3b3}.ok{color:#7fe3cf}.muted{color:#9fc3cb;font-size:12px}
+pre{background:#0a1f26;border-radius:10px;padding:12px;overflow:auto;font-size:12px;max-height:60vh}
+#login{max-width:420px;margin:12vh auto}
+.oddsgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.oddsgrid label{display:block;font-size:12px;color:#9fc3cb}
+.oddsgrid input{width:100%;box-sizing:border-box;margin-top:4px}
+</style>
+</head>
+<body>
+<header><h1>河畔牌友 · 保险管理</h1><span id="who" class="muted"></span>
+<a href="/admin.html">返回后台</a>
+<button class="act ghost" id="logout" hidden>退出</button></header>
+
+<section id="login" class="card">
+  <h3>管理员登录</h3>
+  <p class="muted">与后台管理共用令牌（服务端环境变量 <code>RIVER_ADMIN_TOKEN</code>）。未设置时接口全部拒绝。</p>
+  <div class="row"><input id="token" type="password" placeholder="管理员令牌" style="flex:1" autocomplete="current-password">
+  <button class="act" id="enter">进入保险管理</button></div>
+  <p id="loginErr" class="err"></p>
+</section>
+
+<div id="app" hidden>
+<nav id="tabs">
+  <button data-tab="overview" class="on">保险总览</button>
+  <button data-tab="list">保险流水</button>
+  <button data-tab="players">玩家汇总</button>
+  <button data-tab="debts">欠款处理</button>
+  <button data-tab="settings">赔率与开关</button>
+</nav>
+<main id="main"></main>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+let token=sessionStorage.getItem('riverAdminToken')||'';
+const esc=s=>String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtT=t=>t?new Date(t).toLocaleString('zh-CN',{hour12:false}):'-';
+const streetName=s=>s===3?'翻牌圈':s===4?'转牌圈':'街'+s;
+const paidName=p=>p==='stack'?'身后筹码':p==='mixed'?'筹码+欠款':'欠款';
+async function api(action,params={}){
+  const r=await fetch('/admin/api',{method:'POST',headers:{'content-type':'application/json','x-admin-token':token},
+    body:JSON.stringify({action,...params})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('请求失败 '+r.status));
+  return d.result;
+}
+async function enter(){
+  token=$('#token').value.trim();
+  try{ await api('insuranceOverview',{range:'all'}); sessionStorage.setItem('riverAdminToken',token); show(); }
+  catch(e){ $('#loginErr').textContent=e.message; }
+}
+function show(){
+  $('#login').hidden=true; $('#app').hidden=false; $('#logout').hidden=false;
+  $('#who').textContent='已登录';
+  load('overview');
+}
+$('#enter').onclick=enter;
+$('#token').addEventListener('keydown',e=>{if(e.key==='Enter')enter();});
+$('#logout').onclick=()=>{sessionStorage.removeItem('riverAdminToken');location.reload();};
+$('#tabs').addEventListener('click',e=>{
+  const b=e.target.closest('button'); if(!b)return;
+  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));
+  load(b.dataset.tab);
+});
+async function load(tab){
+  const m=$('#main'); m.innerHTML='<p class="muted">加载中…</p>';
+  try{ await views[tab](m); }
+  catch(e){ m.innerHTML='<p class="err">'+esc(e.message)+'</p>'; }
+}
+const rangeSel=(id,val)=>`<select id="${id}">
+  <option value="today"${val==='today'?' selected':''}>今日</option>
+  <option value="7d"${val==='7d'?' selected':''}>近7日</option>
+  <option value="all"${val==='all'?' selected':''}>全部</option></select>`;
+const scopeNote=scanned=>`<p class="muted">口径：扫描 hands 存档最近 2000 手（本次扫描 ${scanned} 手，按手牌开始时间过滤）；更早数据不在统计内。欠款/清偿/核销为当前实时状态，不受时间范围影响。</p>`;
+
+const views={
+async overview(m){
+  let range='all';
+  const render=async()=>{
+    const d=await api('insuranceOverview',{range});
+    m.innerHTML=`<div class="row"><label>时间范围 ${rangeSel('range',range)}</label>
+      <span class="muted">全局保险：${d.config.enabled?'<b class="ok">开启</b>':'<b class="err">已关闭</b>'}
+      · 赔率表${d.config.custom?'（已自定义）':'（默认）'}</span></div>
+    <div class="grid">
+      ${[['总保费',d.premium],['总赔付',d.payout],
+         ['系统净额',(d.systemNet>=0?'+':'')+d.systemNet],
+         ['购买次数',d.purchases],['命中次数',d.hits],
+         ['命中率',d.hitRate+'%'],['含保险手数',d.insuredHands],
+         ['欠款合计',d.debt],['欠款人数',d.debtors],
+         ['累计清偿',d.debtRepaid],['累计核销（坏账）',d.debtWrittenOff],
+         ['作废笔数',d.voidBets]]
+        .map(([k,v])=>`<div class="stat"><b>${esc(v)}</b><span>${k}</span></div>`).join('')}
+    </div>${scopeNote(d.scanned)}`;
+    $('#range').onchange=e=>{range=e.target.value;render();};
+  };
+  await render();
+},
+async list(m){
+  let range='all',hit='all',page=0;const size=50;
+  m.innerHTML=`<div class="row">${rangeSel('range',range)}
+    <select id="hit"><option value="all">全部</option><option value="hit">已命中</option>
+    <option value="miss">未命中</option></select>
+    <input id="q" placeholder="搜索 玩家 / 房间 / 手牌id" style="flex:1;min-width:180px">
+    <button class="act" id="go">搜索</button>
+    <button class="act ghost" id="csv">导出 CSV（当前筛选）</button></div>
+    <div id="list"></div><div id="detail"></div>`;
+  const params=()=>({range,hit,q:$('#q').value.trim()});
+  const render=async()=>{
+    const d=await api('insuranceList',{...params(),page,size});
+    const pages=Math.max(1,Math.ceil(d.total/size));
+    $('#list').innerHTML=`<p class="muted">共 ${d.total} 笔（扫描 ${d.scanned} 手）· 第 ${page+1}/${pages} 页
+      <button class="act ghost" id="prev" ${page<=0?'disabled':''}>上一页</button>
+      <button class="act ghost" id="next" ${page+1>=pages?'disabled':''}>下一页</button></p>
+    <table><tr><th>时间</th><th>玩家</th><th>房间</th><th>街</th><th>outs</th>
+    <th>保障</th><th>保费</th><th>命中/赔付</th><th>净额</th><th>支付/欠款</th><th>手牌</th></tr>
+    ${d.rows.map(x=>`<tr><td>${fmtT(x.at)}</td>
+      <td>${esc(x.name)}<br><span class="muted">${esc(x.id)}</span></td>
+      <td>${esc(x.roomName||x.room)}</td><td>${streetName(x.street)}</td>
+      <td>${x.outs} 张<br><span class="muted">${esc((x.outCards||[]).join(' '))}</span></td>
+      <td>${x.cover}</td><td>${x.premium}</td>
+      <td>${x.hit?'<b class="ok">命中 '+esc(x.dealtCard||'')+'</b><br>赔付 '+x.payout:'未命中'}</td>
+      <td class="${x.net>=0?'ok':'err'}">${x.net>=0?'+':''}${x.net}</td>
+      <td>${paidName(x.premiumPaidFrom)}${x.debtRemaining?'<br><span class="err">欠款余 '+x.debtRemaining+'</span>':''}</td>
+      <td><button class="act ghost" data-hand="${esc(x.hand)}" data-room="${esc(x.roomName||x.room)}">全过程</button>
+      <br><span class="muted">${esc(x.hand)}</span></td></tr>`).join('')}
+    </table>${scopeNote(d.scanned)}`;
+    const prev=$('#prev'),next=$('#next');
+    if(prev)prev.onclick=()=>{page--;render();};
+    if(next)next.onclick=()=>{page++;render();};
+    $('#list').querySelectorAll('[data-hand]').forEach(b=>b.onclick=async()=>{
+      const d2=await api('hand',{id:b.dataset.hand});
+      const h=d2.hand;
+      $('#detail').innerHTML=`<div class="card"><h3>手牌 ${esc(h.id)} · 保险全过程</h3>
+        <p class="muted">房间 ${esc(b.dataset.room||'')} · 公共牌 ${esc((h.boards?.[0]||[]).join(' '))} · 底池 ${h.pot??''}</p>
+        <h4>保险盈亏汇总</h4><pre>${esc(JSON.stringify(h.insuranceSummary||[],null,2))}</pre>
+        <h4>insuranceLog</h4><pre>${esc(JSON.stringify(h.insuranceLog||[],null,2))}</pre></div>`;
+      $('#detail').scrollIntoView({behavior:'smooth'});
+    });
+  };
+  $('#go').onclick=()=>{page=0;render();};
+  $('#range').onchange=e=>{range=e.target.value;page=0;render();};
+  $('#hit').onchange=e=>{hit=e.target.value;page=0;render();};
+  $('#csv').onclick=async()=>{
+    const d=await api('insuranceExport',params());
+    const head=['时间','手牌id','房间id','房间','玩家id','玩家','街','outs数','outs牌面','保障','保费','命中','命中牌','赔付','净额','支付方式','欠款余'];
+    const cell=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
+    const lines=[head.join(',')].concat(d.rows.map(x=>[
+      fmtT(x.at),x.hand,x.room,x.roomName,x.id,x.name,streetName(x.street),x.outs,
+      (x.outCards||[]).join(' '),x.cover,x.premium,x.hit?'命中':'未命中',x.dealtCard||'',
+      x.payout,x.net,paidName(x.premiumPaidFrom),x.debtRemaining].map(cell).join(',')));
+    const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'});
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download='insurance-'+new Date().toISOString().slice(0,10)+'.csv';
+    a.click(); URL.revokeObjectURL(a.href);
+    if(d.total>d.rows.length) alert('筛选结果共 '+d.total+' 笔，CSV 导出前 '+d.rows.length+' 笔（上限）。');
+  };
+  await render();
+},
+async players(m){
+  let range='all',sort='premium',page=0;const size=50;
+  m.innerHTML=`<div class="row">${rangeSel('range',range)}
+    <select id="sort">
+      <option value="premium">按总保费</option><option value="payout">按总赔付</option>
+      <option value="net">按净额</option><option value="purchases">按购买次数</option>
+      <option value="debt">按当前欠款</option></select>
+    <input id="q" placeholder="搜索 玩家 id / 昵称" style="flex:1;min-width:160px">
+    <button class="act" id="go">搜索</button></div><div id="list"></div>`;
+  const render=async()=>{
+    const d=await api('insurancePlayers',{range,sort,q:$('#q').value.trim(),page,size});
+    const pages=Math.max(1,Math.ceil(d.total/size));
+    $('#list').innerHTML=`<p class="muted">共 ${d.total} 人（扫描 ${d.scanned} 手）· 第 ${page+1}/${pages} 页
+      <button class="act ghost" id="prev" ${page<=0?'disabled':''}>上一页</button>
+      <button class="act ghost" id="next" ${page+1>=pages?'disabled':''}>下一页</button></p>
+    <table><tr><th>玩家</th><th>总保费</th><th>总赔付</th><th>净额</th>
+    <th>购买/命中</th><th>当前欠款</th></tr>
+    ${d.players.map(x=>`<tr><td>${esc(x.name)}<br><span class="muted">${esc(x.id)}</span></td>
+      <td>${x.premium}</td><td>${x.payout}</td>
+      <td class="${x.net>=0?'ok':'err'}">${x.net>=0?'+':''}${x.net}</td>
+      <td>${x.purchases} / ${x.hits}</td>
+      <td>${x.debt?'<b class="err">'+x.debt+'</b>':'-'}</td></tr>`).join('')}
+    </table>${scopeNote(d.scanned)}`;
+    const prev=$('#prev'),next=$('#next');
+    if(prev)prev.onclick=()=>{page--;render();};
+    if(next)next.onclick=()=>{page++;render();};
+  };
+  $('#go').onclick=()=>{page=0;render();};
+  $('#range').onchange=e=>{range=e.target.value;page=0;render();};
+  $('#sort').onchange=e=>{sort=e.target.value;page=0;render();};
+  await render();
+},
+async debts(m){
+  m.innerHTML=`<div class="row"><input id="q" placeholder="搜索 玩家 / 房间" style="flex:1;min-width:180px">
+    <button class="act" id="go">搜索</button></div><div id="list"></div>`;
+  const render=async()=>{
+    const d=await api('debts',{q:$('#q').value.trim()});
+    $('#list').innerHTML=`<p>欠款合计 <b>${d.total}</b> · 欠款人数 ${d.debtors}
+      · 累计清偿 ${d.repaid} · 累计核销（坏账）${d.writtenOff}</p>
+    <div class="card"><h3>按玩家汇总</h3>
+    <table><tr><th>玩家</th><th>欠款合计</th><th>涉及房间</th></tr>
+    ${d.byPlayer.map(x=>`<tr><td>${esc(x.name)}<br><span class="muted">${esc(x.id)}</span></td>
+      <td><b class="err">${x.total}</b></td><td>${x.rooms}</td></tr>`).join('')||'<tr><td colspan="3" class="muted">无欠款</td></tr>'}
+    </table></div>
+    <div class="card"><h3>按房间明细</h3>
+    <table><tr><th>玩家</th><th>房间</th><th>欠款</th><th>产生时间</th><th>最近手牌</th><th>战绩净额</th><th>处理</th></tr>
+    ${d.rows.map(x=>`<tr><td>${esc(x.name)}<br><span class="muted">${esc(x.id)}${x.disabled?' · 已禁用':''}</span></td>
+      <td>${esc(x.roomName)}${x.roomClosed?'（已关闭）':''}<br><span class="muted">${esc(x.room)}</span></td>
+      <td><b class="err">${x.debt}</b></td><td>${fmtT(x.since)}</td>
+      <td>${esc(x.lastHand||'-')}</td><td>${x.net}</td>
+      <td><button class="act" data-settle="repay" data-id="${esc(x.id)}" data-room="${esc(x.room)}" data-debt="${x.debt}" data-name="${esc(x.name)}">清偿</button>
+      <button class="act warn" data-settle="writeoff" data-id="${esc(x.id)}" data-room="${esc(x.room)}" data-debt="${x.debt}" data-name="${esc(x.name)}">核销</button></td></tr>`).join('')||'<tr><td colspan="7" class="muted">无欠款</td></tr>'}
+    </table></div>`;
+    $('#list').querySelectorAll('[data-settle]').forEach(b=>b.onclick=async()=>{
+      const kind=b.dataset.settle,debt=Number(b.dataset.debt);
+      const amountStr=prompt((kind==='repay'?'清偿':'核销')+'金额（当前欠款 '+debt+'，可部分）',String(debt));
+      if(amountStr===null)return;
+      const amount=Number(amountStr);
+      if(!Number.isSafeInteger(amount)||amount<=0||amount>debt){alert('金额无效或超过欠款');return;}
+      const note=prompt(kind==='writeoff'?'核销备注（必填，坏账原因）':'清偿备注（选填）','')??'';
+      if(kind==='writeoff'&&!note.trim()){alert('核销必须填写备注');return;}
+      if(!confirm('确认'+(kind==='repay'?'清偿':'核销')+' '+b.dataset.name+' 欠款 '+amount+'？'))return;
+      try{
+        const r=await api('debtSettle',{id:b.dataset.id,room:b.dataset.room,kind,amount,note});
+        alert('处理完成，剩余欠款 '+r.debtAfter);
+        render();
+      }catch(e){alert(e.message);}
+    });
+  };
+  $('#go').onclick=render;
+  await render();
+},
+async settings(m){
+  const d=await api('insuranceOverview',{range:'all'});
+  const cfg=d.config;
+  m.innerHTML=`<div class="card"><h3>全局保险开关</h3>
+    <p>当前状态：${cfg.enabled?'<b class="ok">开启</b>':'<b class="err">已关闭</b>'}
+    <span class="muted">关闭后所有房间不再报价（房间规则不变，已报价未购买的仍可购买）；重新开启即恢复。</span></p>
+    <button class="act ${cfg.enabled?'danger':''}" id="toggle">${cfg.enabled?'关闭保险':'开启保险'}</button></div>
+  <div class="card"><h3>赔率表${cfg.custom?'（已自定义）':'（默认）'}</h3>
+    <p class="muted">保费 = ceil(保障额 ÷ 赔率)。赔率须随 outs 张数递减（允许相等），封顶为超过 15 张 outs 的赔率且不高于 15 张赔率。
+    修改保存后新报价即时按新表计价；已报价未购买的按报价时赔率锁定，不受影响。</p>
+    <div class="oddsgrid">
+      ${cfg.odds.map((v,i)=>`<label>${i+1} 张 outs<input type="number" step="0.1" min="0" id="odds${i}" value="${v}"></label>`).join('')}
+      <label>超过 15 张（封顶）<input type="number" step="0.1" min="0" id="cap" value="${cfg.cap}"></label>
+    </div>
+    <div class="row"><button class="act" id="saveOdds">保存赔率表</button>
+    <button class="act ghost" id="resetOdds">恢复默认</button>
+    <span class="muted">默认：${d.defaults.odds.join(' / ')}，封顶 ${d.defaults.cap}</span></div>
+    <p id="oddsMsg"></p></div>
+  <div class="card"><h3>各房间保险开关（只读，房间规则由房主修改）</h3>
+    <table><tr><th>房间</th><th>模式</th><th>房主</th><th>保险</th><th>发两次</th><th>状态</th></tr>
+    ${d.rooms.map(r=>`<tr><td>${esc(r.name)}<br><span class="muted">${esc(r.id)}</span></td>
+      <td>${esc(r.mode)}</td><td>${esc(r.ownerName)}</td>
+      <td>${r.insurance?'<span class="ok">开</span>':'<span class="muted">关</span>'}</td>
+      <td>${r.twice?'开':'关'}</td>
+      <td>${r.closed?'已关闭':r.paused?'已暂停':'进行中/等待'}</td></tr>`).join('')||'<tr><td colspan="6" class="muted">暂无房间</td></tr>'}
+    </table></div>`;
+  $('#toggle').onclick=async()=>{
+    if(!confirm(cfg.enabled?'确认关闭全局保险？所有房间将不再报价。':'确认开启全局保险？'))return;
+    try{ await api('insuranceToggle',{enabled:!cfg.enabled}); load('settings'); }
+    catch(e){ alert(e.message); }
+  };
+  $('#saveOdds').onclick=async()=>{
+    const odds=cfg.odds.map((_,i)=>Number($('#odds'+i).value));
+    const cap=Number($('#cap').value);
+    if(!confirm('确认保存新赔率表？新报价即时生效，已报价的按原赔率锁定。'))return;
+    try{
+      await api('insuranceOddsUpdate',{odds,cap});
+      $('#oddsMsg').innerHTML='<span class="ok">已保存，新报价按新表计价。</span>';
+      setTimeout(()=>load('settings'),600);
+    }catch(e){ $('#oddsMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'; }
+  };
+  $('#resetOdds').onclick=async()=>{
+    if(!confirm('确认恢复默认赔率表？'))return;
+    try{ await api('insuranceOddsReset'); load('settings'); }
+    catch(e){ alert(e.message); }
+  };
+}
+};
+if(token){
+  api('insuranceOverview',{range:'all'}).then(show).catch(()=>{});
+}
+</script>
+</body>
+</html>

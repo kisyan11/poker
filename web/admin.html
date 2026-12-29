@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>河畔牌友 · 后台管理</title>
+<style>
+body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#0e2a33;color:#e8f4f6}
+header{display:flex;align-items:center;gap:12px;padding:12px 16px;background:#0a1f26;position:sticky;top:0;z-index:2}
+header h1{font-size:17px;margin:0;flex:1}
+nav{display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px 0}
+nav button{background:#16414f;color:#cfe9ee;border:1px solid #256173;border-radius:8px;padding:7px 14px;cursor:pointer}
+nav button.on{background:#1f7a6d;color:#fff;border-color:#1f7a6d}
+main{padding:14px 16px 40px;max-width:1100px;margin:0 auto}
+.card{background:#123642;border:1px solid #1e4f5e;border-radius:12px;padding:14px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:#0f2f3a;border-radius:10px;padding:12px}
+.stat b{display:block;font-size:24px;color:#7fe3cf}
+.stat span{font-size:12px;color:#9fc3cb}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 8px;border-bottom:1px solid #1e4f5e;text-align:left;vertical-align:top;word-break:break-all}
+th{color:#9fc3cb;font-weight:600}
+input,select{background:#0a1f26;color:#e8f4f6;border:1px solid #256173;border-radius:8px;padding:8px 10px}
+button.act{background:#1f7a6d;color:#fff;border:0;border-radius:8px;padding:6px 12px;cursor:pointer;margin:2px}
+button.warn{background:#8a4b1d}button.danger{background:#8a2b2b}button.ghost{background:#16414f}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.err{color:#ffb3b3}.ok{color:#7fe3cf}.muted{color:#9fc3cb;font-size:12px}
+pre{background:#0a1f26;border-radius:10px;padding:12px;overflow:auto;font-size:12px;max-height:60vh}
+#login{max-width:420px;margin:12vh auto}
+</style>
+</head>
+<body>
+<header><h1>河畔牌友 · 后台管理</h1><span id="who" class="muted"></span>
+<a href="/insurance.html" style="color:#7fe3cf;text-decoration:none;border:1px solid #256173;border-radius:8px;padding:6px 12px;background:#16414f">保险管理</a>
+<button class="act ghost" id="logout" hidden>退出</button></header>
+
+<section id="login" class="card">
+  <h3>管理员登录</h3>
+  <p class="muted">令牌由服务端环境变量 <code>RIVER_ADMIN_TOKEN</code> 设置，启动前配置、重启生效。未设置时后台接口全部拒绝。</p>
+  <div class="row"><input id="token" type="password" placeholder="管理员令牌" style="flex:1" autocomplete="current-password">
+  <button class="act" id="enter">进入后台</button></div>
+  <p id="loginErr" class="err"></p>
+</section>
+
+<div id="app" hidden>
+<nav id="tabs">
+  <button data-tab="overview" class="on">总览</button>
+  <button data-tab="users">用户</button>
+  <button data-tab="rooms">房间</button>
+  <button data-tab="clubs">俱乐部</button>
+  <button data-tab="hands">手牌/保险</button>
+  <button data-tab="debts">保险欠款</button>
+  <button data-tab="audit">操作审计</button>
+</nav>
+<main id="main"></main>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+let token=sessionStorage.getItem('riverAdminToken')||'';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtT=t=>t?new Date(t).toLocaleString('zh-CN',{hour12:false}):'-';
+async function api(action,params={}){
+  const r=await fetch('/admin/api',{method:'POST',headers:{'content-type':'application/json','x-admin-token':token},
+    body:JSON.stringify({action,...params})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('请求失败 '+r.status));
+  return d.result;
+}
+async function enter(){
+  token=$('#token').value.trim()||token;
+  try{ await api('overview'); sessionStorage.setItem('riverAdminToken',token); show(); }
+  catch(e){ $('#loginErr').textContent=e.message; }
+}
+function show(){
+  $('#login').hidden=true; $('#app').hidden=false; $('#logout').hidden=false;
+  $('#who').textContent='已登录';
+  load('overview');
+}
+$('#enter').onclick=enter;
+$('#token').addEventListener('keydown',e=>{if(e.key==='Enter')enter();});
+$('#logout').onclick=()=>{sessionStorage.removeItem('riverAdminToken');location.reload();};
+$('#tabs').addEventListener('click',e=>{
+  const b=e.target.closest('button'); if(!b)return;
+  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));
+  load(b.dataset.tab);
+});
+async function load(tab){
+  const m=$('#main'); m.innerHTML='<p class="muted">加载中…</p>';
+  try{ await views[tab](m); }
+  catch(e){ m.innerHTML='<p class="err">'+esc(e.message)+'</p>'; }
+}
+const views={
+async overview(m){
+  const d=await api('overview'); const ins=d.insurance;
+  m.innerHTML=`<div class="grid">
+    ${[['注册用户',d.users],['当前在线',d.online],['俱乐部',d.clubs],['房间总数',d.rooms],
+       ['进行中房间',d.roomsActive],['等待中房间',d.roomsWaiting],['今日手数',d.todayHands],['总手数',d.totalHands]]
+       .map(([k,v])=>`<div class="stat"><b>${v}</b><span>${k}</span></div>`).join('')}
+  </div><div class="card"><h3>保险汇总（最近 ${ins.scanned} 手存档）</h3>
+  <p>含保险手数 ${ins.insuredHands} · 总保费 ${ins.premium} · 总赔付 ${ins.payout} ·
+  系统净额 <b class="${ins.systemNet>=0?'ok':'err'}">${ins.systemNet>=0?'+':''}${ins.systemNet}</b></p>
+  <p>保险欠款合计 <b>${ins.debt||0}</b> · 欠款人数 ${ins.debtors||0} · 累计清偿 ${ins.debtRepaid||0} · 累计核销（坏账）${ins.debtWrittenOff||0}
+  <button class="act ghost" onclick="document.querySelector('[data-tab=debts]').click()">处理欠款</button></p>
+  <p class="muted">口径：扫描 hands 表最近 2000 手的 insuranceSummary；更早数据不在统计内。</p></div>`;
+},
+async users(m){
+  m.innerHTML=`<div class="row"><input id="q" placeholder="搜索 id / 昵称"><button class="act" id="go">搜索</button></div><div id="list"></div>`;
+  const render=async()=>{
+    const d=await api('users',{q:$('#q').value.trim(),size:50});
+    $('#list').innerHTML=`<p class="muted">共 ${d.total} 人（显示前 ${d.users.length}）</p>
+    <table><tr><th>用户</th><th>钱包</th><th>保险欠款</th><th>注册</th><th>状态</th><th>操作</th></tr>
+    ${d.users.map(u=>`<tr><td>${esc(u.name)}<br><span class="muted">${u.id}${u.online?' · 在线':''}</span></td>
+      <td>${Object.entries(u.wallet).map(([k,v])=>k+' '+v).join('<br>')}</td>
+      <td>${u.insuranceDebt?'<b class="err">'+u.insuranceDebt+'</b>'+(u.debtRooms||[]).map(r=>'<br><span class="muted">'+esc(r.name)+' '+r.debt+'</span>').join(''):'-'}</td>
+      <td>${fmtT(u.since)}</td><td>${u.disabled?'<span class="err">已禁用</span>':'正常'}</td>
+      <td><button class="act ${u.disabled?'':'danger'}" data-dis="${u.id}" data-v="${u.disabled?0:1}">${u.disabled?'解禁':'禁用'}</button>
+      <button class="act ghost" data-wallet="${u.id}" data-name="${esc(u.name)}">调整积分</button>
+      ${u.insuranceDebt?`<button class="act warn" data-debt="${u.id}">处理欠款</button>`:''}</td></tr>`).join('')}
+    </table>`;
+    $('#list').querySelectorAll('[data-dis]').forEach(b=>b.onclick=async()=>{
+      const dis=b.dataset.v==='1';
+      if(!confirm((dis?'禁用':'解禁')+'该账号？'+(dis?'其现有登录将被踢下线。':'')))return;
+      await api('userDisable',{id:b.dataset.dis,disabled:dis}); render();
+    });
+    $('#list').querySelectorAll('[data-debt]').forEach(b=>b.onclick=()=>{
+      window.__debtQ=b.dataset.debt;
+      document.querySelector('[data-tab=debts]').click();
+    });
+    $('#list').querySelectorAll('[data-wallet]').forEach(b=>b.onclick=async()=>{
+      const coin=prompt('币种（points/diamond/gold/usd/trial/ticket/time/peek）','points'); if(!coin)return;
+      const delta=Number(prompt('增减数量（正数增加、负数扣减）','')); 
+      if(!Number.isSafeInteger(delta)||!delta)return alert('数量无效');
+      const note=prompt('备注（写入用户账单）','')||'';
+      if(!confirm(`给 ${b.dataset.name} ${delta>0?'+':''}${delta} ${coin}？`))return;
+      await api('userWallet',{id:b.dataset.wallet,coin,delta,note}); render();
+    });
+  };
+  $('#go').onclick=render; render();
+},
+async rooms(m){
+  m.innerHTML=`<div class="row"><input id="q" placeholder="搜索房间 id / 名称"><button class="act" id="go">搜索</button></div><div id="list"></div>`;
+  const render=async()=>{
+    const d=await api('rooms',{q:$('#q').value.trim(),size:50});
+    $('#list').innerHTML=`<p class="muted">共 ${d.total} 个房间</p>
+    <table><tr><th>房间</th><th>房主</th><th>模式</th><th>人数</th><th>状态</th><th>手数/总池</th><th>操作</th></tr>
+    ${d.rooms.map(r=>`<tr><td>${esc(r.name)}<br><span class="muted">${r.id}</span></td>
+      <td>${esc(r.ownerName)}<br><span class="muted">${r.owner}</span></td><td>${esc(r.mode)}</td><td>${r.seats}</td>
+      <td>${r.closed?'已关闭':r.paused?'已暂停':r.handActive?'进行中（底池 '+r.pot+'）':r.started?'等待下一手':'未开始'}${r.stop?' · 本手后关闭':''}</td>
+      <td>${r.no} 手 / ${r.totalPot}</td>
+      <td>${r.closed?'':`<button class="act ghost" data-pause="${r.id}">${r.paused?'恢复':'暂停'}</button>
+      <button class="act danger" data-close="${r.id}">关闭</button>`}</td></tr>`).join('')}
+    </table><p class="muted">关闭进行中房间：本手打完后关闭结算，不中断当前手牌。</p>`;
+    $('#list').querySelectorAll('[data-pause]').forEach(b=>b.onclick=async()=>{await api('roomPause',{id:b.dataset.pause});render();});
+    $('#list').querySelectorAll('[data-close]').forEach(b=>b.onclick=async()=>{
+      if(!confirm('关闭该房间？进行中的手牌打完后关闭。'))return;
+      await api('roomClose',{id:b.dataset.close});render();
+    });
+  };
+  $('#go').onclick=render; render();
+},
+async clubs(m){
+  const d=await api('clubs',{size:50});
+  m.innerHTML=`<p class="muted">共 ${d.total} 个俱乐部</p>
+  <table><tr><th>俱乐部</th><th>创建者</th><th>成员</th><th>进行中房间</th><th>创建</th><th>操作</th></tr>
+  ${d.clubs.map(c=>`<tr><td>${esc(c.name)}<br><span class="muted">${c.id}</span></td>
+    <td>${esc(c.ownerName)}<br><span class="muted">${c.owner}</span></td><td>${c.members}（管理员 ${c.admins}）</td>
+    <td>${c.rooms}</td><td>${fmtT(c.created)}</td>
+    <td><button class="act ghost" data-members="${c.id}">成员</button></td></tr>`).join('')}</table><div id="detail"></div>`;
+  m.querySelectorAll('[data-members]').forEach(b=>b.onclick=async()=>{
+    const d2=await api('clubMembers',{id:b.dataset.members});
+    $('#detail').innerHTML=`<div class="card"><h3>${esc(d2.name)} 成员（${d2.members.length}）</h3>
+    <table><tr><th>用户</th><th>角色</th><th>状态</th></tr>
+    ${d2.members.map(x=>`<tr><td>${esc(x.name)} <span class="muted">${x.id}</span></td><td>${x.role}</td><td>${x.disabled?'已禁用':'正常'}</td></tr>`).join('')}</table></div>`;
+  });
+},
+async hands(m){
+  m.innerHTML=`<div class="row"><input id="q" placeholder="手牌 id 包含">
+    <input id="room" placeholder="房间 id"><input id="player" placeholder="玩家 id / 昵称">
+    <button class="act" id="go">搜索最近手牌</button></div><div id="list"></div><div id="detail"></div>`;
+  const render=async()=>{
+    const d=await api('hands',{q:$('#q').value.trim(),room:$('#room').value.trim(),player:$('#player').value.trim(),limit:50});
+    $('#list').innerHTML=`<table><tr><th>手牌</th><th>时间</th><th>模式/底池</th><th>玩家</th><th>保险</th><th>操作</th></tr>
+    ${d.hands.map(h=>`<tr><td>${esc(h.id)}<br><span class="muted">房间 ${esc(h.room)}</span></td>
+      <td>${fmtT(h.at)}</td><td>${esc(h.mode||'')} / ${h.pot??''}</td>
+      <td>${h.players.map(p=>esc(p.name)+(p.bot?'(bot)':'')).join('、')}</td>
+      <td>${h.insurance.length?h.insurance.map(x=>`${esc(x.name)} 保费${x.premium} 赔付${x.payout} 净${x.net>=0?'+':''}${x.net}`).join('<br>'):'-'}</td>
+      <td><button class="act ghost" data-hand="${esc(h.id)}">详情</button></td></tr>`).join('')}</table>`;
+    $('#list').querySelectorAll('[data-hand]').forEach(b=>b.onclick=async()=>{
+      const d2=await api('hand',{id:b.dataset.hand}); const h=d2.hand;
+      $('#detail').innerHTML=`<div class="card"><h3>手牌 ${esc(h.id)}</h3>
+      <p>公共牌 ${(h.boards?.[0]||[]).join(' ')} · 底池 ${h.pot} · ${esc(h.note||'')}</p>
+      <h4>保险全过程 insuranceLog</h4><pre>${esc(JSON.stringify(h.insuranceLog||[],null,2))}</pre>
+      <h4>保险盈亏汇总</h4><pre>${esc(JSON.stringify(h.insuranceSummary||[],null,2))}</pre>
+      <h4>行动记录 moves</h4><pre>${esc(JSON.stringify(h.moves||[],null,2))}</pre></div>`;
+      $('#detail').scrollIntoView({behavior:'smooth'});
+    });
+  };
+  $('#go').onclick=render; render();
+},
+async debts(m){
+  m.innerHTML=`<div class="row"><input id="q" placeholder="搜索玩家 id/昵称 / 房间" value="${esc(window.__debtQ||'')}">
+    <button class="act" id="go">搜索</button></div><div id="list"></div>
+  <p class="muted">清偿：玩家已线下补钱、确认收款后消减欠款（现金回收，不重复计盈亏）。
+  核销：确认收不回来记坏账消减欠款（备注必填，计入累计坏账）。
+  两者都不改玩家战绩净额——保费在欠款产生时已计入。处理后玩家下次带入不再抵扣已消部分。</p>`;
+  window.__debtQ='';
+  const render=async()=>{
+    const d=await api('debts',{q:$('#q').value.trim()});
+    $('#list').innerHTML=`<div class="card"><p>欠款合计 <b class="err">${d.total}</b> · 欠款人数 ${d.debtors}
+      · 累计清偿 ${d.repaid} · 累计核销（坏账）${d.writtenOff}</p>
+      ${d.byPlayer.length?'<p class="muted">按玩家汇总：'+d.byPlayer.map(x=>esc(x.name)+' '+x.total+'（'+x.rooms+' 房）').join('；')+'</p>':''}</div>
+    <table><tr><th>玩家</th><th>房间</th><th>欠款</th><th>产生时间</th><th>最近手牌</th><th>战绩净额</th><th>操作</th></tr>
+    ${d.rows.map(x=>`<tr><td>${esc(x.name)}<br><span class="muted">${esc(x.id)}${x.disabled?' · 已禁用':''}</span></td>
+      <td>${esc(x.roomName)}<br><span class="muted">${esc(x.room)}${x.roomClosed?' · 已关闭':''}</span></td>
+      <td><b class="err">${x.debt}</b></td><td>${x.since?fmtT(x.since):'-'}</td>
+      <td>${esc(x.lastHand||'-')}</td><td>${x.net}</td>
+      <td><button class="act" data-settle="repay" data-id="${esc(x.id)}" data-room="${esc(x.room)}" data-debt="${x.debt}" data-name="${esc(x.name)}">清偿</button>
+      <button class="act danger" data-settle="writeoff" data-id="${esc(x.id)}" data-room="${esc(x.room)}" data-debt="${x.debt}" data-name="${esc(x.name)}">核销</button></td></tr>`).join('')}
+    </table>${d.rows.length?'':'<p class="muted">暂无保险欠款。</p>'}`;
+    $('#list').querySelectorAll('[data-settle]').forEach(b=>b.onclick=async()=>{
+      const kind=b.dataset.settle, debt=Number(b.dataset.debt);
+      const label=kind==='repay'?'清偿':'核销';
+      const amount=Number(prompt(label+'金额（当前欠款 '+debt+'，可部分处理）',String(debt)));
+      if(!Number.isSafeInteger(amount)||amount<=0||amount>debt)return alert('金额无效（须为不超过欠款的正整数）');
+      const note=(prompt(kind==='writeoff'?'核销备注（必填，坏账原因）':'清偿备注（选填，如收款方式）','')||'').trim();
+      if(kind==='writeoff'&&!note)return alert('核销必须填写备注');
+      if(!confirm(`确认${label} ${b.dataset.name} 在该房间的保险欠款 ${amount}？\n处理后欠款剩余 ${debt-amount}，不可撤销。`))return;
+      try{
+        const r=await api('debtSettle',{id:b.dataset.id,room:b.dataset.room,kind,amount,note});
+        alert(label+'成功，剩余欠款 '+r.debtAfter);
+      }catch(e){ alert(e.message); }
+      render();
+    });
+  };
+  $('#go').onclick=render; render();
+},
+async audit(m){
+  const d=await api('audit');
+  m.innerHTML=`<table><tr><th>时间</th><th>动作</th><th>对象</th><th>参数</th></tr>
+  ${d.audit.map(a=>`<tr><td>${fmtT(a.when)}</td><td>${esc(a.action)}</td><td>${esc(a.target)}</td>
+  <td>${esc(JSON.stringify(a.params))}</td></tr>`).join('')}</table>
+  <p class="muted">保留最近 500 条后台写操作，随服务端状态持久化。</p>`;
+}
+};
+if(token){ $('#token').value=token; enter(); }
+</script>
+</body>
+</html>
