@@ -471,6 +471,70 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
           className:tab===i?'on':'',onClick:()=>setTab(i)},name))),
       pages[tab])
   }
-  return {syncDelay,canReveal,seatPosition, Live, presetAmount, Center, Tools, Menu, TableChat, Reactions, Palette, Face, Settings,
+  // perf26：规则说明双页签（牌型 / 保险规则），对齐参考截图的深色弹窗。
+  // 牌面跟随用户四色偏好；保险内容为本游戏自己的规则（固定赔率表，
+  // 与服务端 INSURANCE_ODDS_DEFAULT 一致，后台可调）。
+  function Rules({mode,info}) {
+    const {me}=useRoom()
+    const [tab,setTab]=useState(0)
+    const four=!!me?.prefs?.four
+    const glyph={s:'♠',h:'♥',c:'♣',d:'♦'}
+    // [名称, [[点数,花色,是否踢脚灰显],...]]，关键牌高亮、踢脚灰显。
+    const hands=[
+      ['皇家同花顺',[['A','s'],['K','s'],['Q','s'],['J','s'],['10','s']]],
+      ['同花顺',[['K','h'],['Q','h'],['J','h'],['10','h'],['9','h']]],
+      ['四条',[['A','s'],['A','h'],['A','c'],['A','d'],['K','s',1]]],
+      ['葫芦',[['A','s'],['A','h'],['A','c'],['K','d'],['K','s']]],
+      ['同花',[['A','s'],['K','s'],['J','s'],['9','s'],['7','s']]],
+      ['顺子',[['A','s'],['K','h'],['Q','c'],['J','d'],['10','h']]],
+      ['三条',[['A','s'],['A','h'],['A','c'],['Q','c',1],['K','s',1]]],
+      ['两对',[['A','s'],['A','h'],['J','d'],['J','s'],['Q','c',1]]],
+      ['对子',[['A','s'],['A','h'],['K','s',1],['Q','c',1],['J','d',1]]],
+      ['高牌',[['A','s'],['K','s',1],['Q','c',1],['J','d',1],['9','d',1]]]
+    ]
+    const odds=[30,16,10,8,6,5,4,3.5,3,2.5,2.2,2,1.8,1.6,1.4]
+    const card=([rank,suit,grey],i)=>el('i',{key:i,
+      className:'rl-card lt-'+suit+(grey?' grey':'')},rank,el('b',null,glyph[suit]))
+    const handsPage=el('div',{className:'rl-page'+(four?' four':'')},
+      hands.map(([name,cards])=>el('div',{key:name,className:'rl-hand'},
+        el('span',{className:'rl-cards'},cards.map(card)),el('b',null,name))),
+      mode==='short'&&el('p',{className:'rl-note'},
+        '短牌模式：牌组为 6–A，同花大于葫芦，A-6-7-8-9 为最小顺子。'),
+      mode==='omaha'&&el('p',{className:'rl-note'},
+        '奥马哈：必须用恰好 2 张底牌 + 3 张公共牌组成牌型。'))
+    const li=(text,key)=>el('li',{key},text)
+    const insurancePage=el('div',{className:'rl-page rl-text'},
+      el('h4',null,'基本介绍'),
+      el('ul',null,[
+        '全下且无后续行动（所有未弃牌玩家都已全下或无需再下注）时，可购买保险；还有人能继续下注打边池时不提供。',
+        '由最大底池的领先者购买；多人全下时按最大底池层判定，短筹码不在最大底池层内没有购买权；领先并列（牌型相同）时不提供。',
+        '翻牌圈（保转牌）和转牌圈（保河牌）每轮都可购买：上一轮买过不影响下一轮，领先方变化时由新的领先者购买。',
+        'Outs 是下一张能让任一对手反超你的牌，可逐张挑选购买（默认全选）；打平的牌不算 outs。'
+      ].map(li)),
+      el('h4',null,'赔率表'),
+      el('p',null,'保费按固定赔率表计算，与概率无关：',
+        el('b',{className:'rl-hl'},'保费 = 保障额度 ÷ 赔率，向上取整'),
+        '。保障额度可自选（最高为最大底池），也可把 outs 拆成两组分别投保、任一组命中都赔付该组保障额度。'),
+      el('div',{className:'rl-odds'},
+        odds.map((o,i)=>el('span',{key:i},el('small',null,(i+1)+' 张'),el('b',null,'1 : '+o)))),
+      el('p',{className:'rl-note'},'超过 15 张 outs 按 1 : 1.4 计算。赔率表可在后台保险管理中调整，已弹出的报价按弹出时赔率锁定。'),
+      el('h4',null,'详细规则'),
+      el('ul',null,[
+        '命中赔付：购买的 outs 在下一张牌发出即赔付保障额度，与最终胜负无关；两轮都买、两轮都可赔付。',
+        '保费预付：先从身后筹码扣除，不足部分记为保险欠款，从本手赢款、后续补码/带入或离桌退款中收取，筹码不会变负。',
+        '保险与发两次互斥，同一手只能选一种。',
+        'SNG 比赛不提供保险；陪练领先时不弹购买。',
+        '购买窗口 15 秒，超时或离桌视为放弃本轮，下一轮仍可购买。'
+      ].map(li)))
+    return el('div',{className:'rl-rules'},
+      el('div',{className:'ts-tabs rl-tabs',role:'tablist'},
+        ['牌型','保险规则'].map((name,i)=>el('button',{key:name,type:'button',role:'tab',
+          'aria-selected':tab===i,className:tab===i?'on':'',onClick:()=>setTab(i)},name))),
+      tab?insurancePage:handsPage,
+      info?.length?el('div',{className:'rl-info'},
+        info.map(([label,value])=>el('div',{key:label,className:'rl-info-row'},
+          el('span',null,label),el('b',null,value)))):null)
+  }
+  return {syncDelay,canReveal,seatPosition, Live, presetAmount, Center, Tools, Menu, TableChat, Reactions, Palette, Face, Settings, Rules,
     ...rebuyView({React,useRoom,useDialog,translate:t,format})}
 }

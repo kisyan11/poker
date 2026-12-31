@@ -853,3 +853,42 @@ html, body {overscroll-behavior-x: none}
    高度按内容最多的牌桌设置页签定，超出部分弹窗内滚动（overflow-y:auto 已有）；
    小屏用 dvh 封顶。 */
 .shade.center .sheet.tools-modal{width:min(94vw,32rem);height:min(88dvh,44rem)}
+
+/* perf26：规则说明双页签弹窗（牌型 / 保险规则），与设置弹窗同为
+   深色居中悬空、固定大小、内部滚动、关闭按钮深灰底白 X。 */
+.shade.center .sheet.rules-modal{background:#12161d;color:#e8edf2;
+  width:min(94vw,32rem);height:min(88dvh,44rem);overflow-y:auto;
+  border:1px solid #ffffff1f;box-shadow:0 1.2rem 3rem #000a}
+.sheet.rules-modal h2{color:#e8edf2}
+.sheet.rules-modal .sheet-top .round{background:#232d3b;color:#fff;
+  min-width:2.75rem;min-height:2.75rem;border:1px solid #ffffff26}
+.sheet.rules-modal .sheet-top .round svg{width:1.25rem;height:1.25rem}
+.sheet.rules-modal .sheet-top .round:active{background:#2e3a4c}
+.rl-tabs{grid-template-columns:1fr 1fr}
+.rl-hand{display:flex;align-items:center;gap:.9rem;padding:.42rem .2rem;
+  border-bottom:1px solid #ffffff0d}
+.rl-hand>b{font-size:1rem;color:#e8edf2}
+.rl-cards{display:flex;gap:.28rem}
+.rl-card{width:2.35rem;height:3.3rem;border-radius:.32rem;font-style:normal;
+  background:linear-gradient(#fff 55%,#e6e6e6);color:#212121;font-weight:800;
+  display:flex;flex-direction:column;align-items:center;padding-top:.2rem;line-height:1.05}
+.rl-card b{font-size:1.25rem}
+.rl-card.lt-h,.rl-card.lt-d{color:#d61c3b}
+.rl-page.four .lt-d{color:#2069cc}
+.rl-page.four .lt-c{color:#168855}
+.rl-card.grey{opacity:.38;filter:grayscale(.7)}
+.rl-text h4{margin:1rem 0 .5rem;color:#12c9b8;font-size:1rem}
+.rl-text h4:first-child{margin-top:0}
+.rl-text ul{margin:0;padding-left:1.15rem}
+.rl-text li,.rl-text p{color:#d5dde6;line-height:1.65;margin:.35rem 0}
+.rl-hl{color:#f5c542}
+.rl-odds{display:grid;grid-template-columns:repeat(5,1fr);gap:.45rem;margin:.6rem 0}
+.rl-odds span{background:#1a222e;border-radius:.55rem;padding:.45rem .1rem;
+  display:flex;flex-direction:column;align-items:center;gap:.1rem}
+.rl-odds small{color:#8d99a8}
+.rl-odds b{color:#12c9b8}
+.rl-note{color:#8d99a8;font-size:.88rem;line-height:1.6}
+.rl-info{margin-top:1.1rem;border-top:1px solid #ffffff1a;padding-top:.7rem}
+.rl-info-row{display:flex;justify-content:space-between;gap:1rem;
+  padding:.32rem 0;color:#9fb0c0;font-size:.92rem}
+.rl-info-row b{color:#e8edf2;text-align:right;font-weight:600}
