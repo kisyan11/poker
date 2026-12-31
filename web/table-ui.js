@@ -554,7 +554,12 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
     React.useEffect(()=>{
       if(bot) return
       let live=true
-      api('playerCard',{id:player.id}).then(d=>{if(live)setCard(d)}).catch(()=>{})
+      // 静默请求：api() 会把错误弹 toast，旧服务端无 playerCard 时点自己
+      // 头像会弹「不能选择自己」；这里直连 /api，失败回落本桌 score。
+      fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({cmd:'playerCard',id:player.id,view:'',
+          nonce:Math.random().toString(36).slice(2)+Date.now()})})
+        .then(r=>r.json()).then(d=>{if(live&&d?.result)setCard(d.result)}).catch(()=>{})
       return ()=>{live=false}
     },[player.id])
     const roomScore=state?.table?.scores?.find(x=>x.id===player.id)
@@ -609,9 +614,7 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
       state?.table&&el('div',{className:'pc-faces'},
         quickFaces.map(text=>el('button',{key:text,type:'button','aria-label':text,
           disabled:busy,onClick:()=>sendFace(text)},el(Face,{text})))),
-      self?el('button',{type:'button',className:'pc-action',
-          onClick:()=>{close();go('profile')}},'编辑资料'):
-        !bot&&el('div',{className:'pc-actions'},
+      !self&&!bot&&el('div',{className:'pc-actions'},
           el('button',{type:'button',className:'pc-action',onClick:async()=>{
             if(me.friends.includes(player.id)){close();go('dm/'+player.id)}
             else {await api('friend',{id:player.id});tell('好友申请已发送');close()}

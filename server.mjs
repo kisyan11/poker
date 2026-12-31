@@ -1432,13 +1432,38 @@ function accountAction(s2, u, token, cmd, b) {
   // score 的 hands/won/vpip/sd/sdWon）。只读命令，不改状态；允许查自己。
   if (cmd === "playerCard") {
     const target = get(s2.users, b.id, "\u672A\u627E\u5230\u8BE5\u672C\u5730\u73A9\u5BB6");
-    const stats = { hands: 0, won: 0, vpip: 0, sd: 0, sdWon: 0 };
+    // perf30：生涯数据以 user.stats 为准；首次查询时从 hands 归档表回填
+    // 全部历史手牌（房间 score 在房间关闭后不再可靠，且摊牌计数 perf29
+    // 才有，归档手牌可重算）。回填后 complete() 增量维护并随 commit 落库
+    // （scope 含 target 用户）。归档扫描用 LIKE 预筛玩家 ID 再逐手核对。
+    if (!target.stats) {
+      const st = { hands: 0, won: 0, vpip: 0, sd: 0, sdWon: 0 };
+      try {
+        const rows = db.prepare("SELECT value FROM hands WHERE value LIKE ?")
+          .all('%"id":"' + target.id + '"%');
+        for (const row of rows) {
+          let h; try { h = JSON.parse(row.value); } catch { continue; }
+          const p = h.players?.find((x) => x.id === target.id);
+          if (!p || !h.end) continue;
+          st.hands++;
+          if (p.won) st.won++;
+          if (h.moves?.some((m) => m.id === target.id && m.street === 0 &&
+            ["bet", "call", "raise", "allin"].includes(m.kind))) st.vpip++;
+          if (h.showdown && !p.folded) { st.sd++; if (p.won) st.sdWon++; }
+        }
+      } catch (e) { console.error("[playerCard] stats backfill failed", e); }
+      target.stats = st;
+    }
+    // 与现存房间 score 聚合逐项取大，兜底归档缺失的极早期手牌。
+    const stats = { ...target.stats };
+    const roomAgg = { hands: 0, won: 0, vpip: 0, sd: 0, sdWon: 0 };
     for (const room of Object.values(s2.rooms)) {
       const sc = room.scores[target.id];
       if (!sc) continue;
-      stats.hands += sc.hands || 0; stats.won += sc.won || 0;
-      stats.vpip += sc.vpip || 0; stats.sd += sc.sd || 0; stats.sdWon += sc.sdWon || 0;
+      roomAgg.hands += sc.hands || 0; roomAgg.won += sc.won || 0;
+      roomAgg.vpip += sc.vpip || 0; roomAgg.sd += sc.sd || 0; roomAgg.sdWon += sc.sdWon || 0;
     }
+    for (const k of Object.keys(stats)) stats[k] = Math.max(stats[k] || 0, roomAgg[k]);
     return { ...profile(target), gender: target.gender || "", bio: target.bio || "",
       diamond: target.wallet?.diamond || 0, stats };
   }
@@ -2073,10 +2098,19 @@ function complete(s2, r, h, archive2, now) {
     // perf29 资料卡摊牌胜率：进入摊牌（未弃牌且摊牌结算）与摊牌赢池计数，
     // 历史手牌无此字段，从本版起累计（旧 score 用 ||0 兼容）。
     if (h.showdown && !p.folded) { score.sd = (score.sd || 0) + 1; if (p.won) score.sdWon = (score.sdWon || 0) + 1; }
-    if (h.moves.some(
+    const vpipHand = h.moves.some(
       (m) => m.id === p.id && m.street === 0 && ["bet", "call", "raise", "allin"].includes(m.kind)
-    ))
-      score.vpip++;
+    );
+    if (vpipHand) score.vpip++;
+    // perf30 生涯统计：挂在 user.stats 上，房间关闭/删除也不丢。仅当已回填
+    // （stats 存在）时增量；未回填的用户由 playerCard 从 hands 归档表一次性
+    // 回填（本手已归档，会被扫到），避免增量与回填重复计数。
+    const lifeUser = !p.bot && s2.users[p.id];
+    if (lifeUser?.stats) {
+      const ls = lifeUser.stats;
+      ls.hands++; if (p.won) ls.won++; if (vpipHand) ls.vpip++;
+      if (h.showdown && !p.folded) { ls.sd++; if (p.won) ls.sdWon++; }
+    }
     if (!p.bot && s2.users[p.id] && r.rules.activity) {
       score.active++;
       entry(s2.users[p.id], "points", 1, "\u6D3B\u8DC3\u5EA6 \xB7 " + r.id);
