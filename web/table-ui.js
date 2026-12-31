@@ -330,8 +330,9 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
     const seconds=vote?Math.max(0,Math.ceil((room.hand.deadline-now)/1000)):0
     const live=player&&seat&&!room.hand.end&&!room.closed&&!room.paused&&!room.insurance
     const returning=!!seat?.out&&!!room.hand&&!room.hand.end&&!!player
-    function icon(key,label,onClick,badge) {
-      return el('button',{className:'rf-tool rf-'+key,'aria-label':t(label),onClick},
+    function icon(key,label,onClick,badge,disabled) {
+      return el('button',{className:'rf-tool rf-'+key,'aria-label':t(label),
+        disabled:!!disabled,'aria-disabled':!!disabled,onClick:disabled?undefined:onClick},
         el('i',{'aria-hidden':true,style:{backgroundPosition:(icons.indexOf(key)*100/7)+'% 50%'}}),
         !!badge&&el('b',null,badge))
     }
@@ -349,7 +350,9 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
       icon('menu','牌桌菜单',()=>open('menu')),
       el('div',{className:'rf-top'},
         icon('bell',label,()=>open(approval?'requests':'players'),requests),
-        icon('cart',review?'实时战绩':seat?'补充筹码':'直接入座',()=>review?open('ranking'):buy()),
+        // perf28：补充筹码仅落座可用；未落座购物车图标置灰禁用（入座走空座位/底部按钮），
+        // 牌局已结算时该图标是实时战绩，保持可用。
+        icon('cart',review?'实时战绩':'补充筹码',()=>review?open('ranking'):buy(),0,!review&&!seat),
         icon('history','牌局记录',()=>open('reviews'))),
       el('button',{className:'rf-shield','aria-label':t('安全卫士'),
         onClick:()=>help('安全卫士','本桌由本地服务洗牌、发牌并校验行动。旁观者和对手只能查看公开的底牌。'+

@@ -893,3 +893,7 @@ html, body {overscroll-behavior-x: none}
 .rl-odds small{color:#8d99a8}
 .rl-odds b{color:#12c9b8}
 .rl-note{color:#8d99a8;font-size:.88rem;line-height:1.6}
+
+/* perf28：未落座时补充筹码置灰禁用（设置弹窗座位项 + 右上购物车图标） */
+.sheet.tools-modal .btn:disabled{opacity:.38;filter:grayscale(.7);cursor:not-allowed}
+.rf-tool:disabled{opacity:.32;filter:grayscale(.85);cursor:not-allowed}
