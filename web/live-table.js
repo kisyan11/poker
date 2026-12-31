@@ -240,7 +240,7 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
     return el('div',{'data-seat':seat.seat,className:'lt-seat '+(hero?'hero ':index===0?'lt-bottom ':side?'lt-side ':'lt-top ')+
       (x>50?'right ':'')+(folded?'folded ':'')+(acting?'acting ':'')+(win?'won ':''),
       style:{...position,...(shownActive?timerVars(room,now):{})}},
-      !acting&&el('button',{className:'lt-profile',onClick:()=>showPlayer(seat),'aria-label':name+' 的资料',title:name},
+      !acting&&el('button',{className:'lt-profile',onClick:()=>showPlayer(seat),'aria-label':name+' 的资料'},
         el('span',{className:'lt-label'+(tag?' tagged':''),
           'data-action':tag==='弃牌'?'fold':tag==='加注'||tag==='下注'?'raise':tag==='全下'?'allin':win&&!hero?'win':''},tag?t(tag):name),
         el(Avatar,{p:seat,size:3.46}),
@@ -256,7 +256,7 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
           const shown=!!(player?.show||player?.revealedCards?.includes(i))
           return el(available?'button':'span',{key:i,type:available?'button':undefined,
             className:'lt-reveal-card'+(shown?' shown':''),
-            ...(available?{onClick:()=>showCard(i),title:t('点击亮牌'),
+            ...(available?{onClick:()=>showCard(i),
               'aria-label':t('亮出')+' '+cardName(code)}:{'aria-label':code?cardName(code):t('手牌未显示')})},
             el(Card,{code,prefs:me.prefs,marked:h.end&&player.bestCards?.includes(code)}))
         })),
@@ -266,8 +266,8 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
         el('div',{className:'lt-rank lt-show-rank'},t(player.nameOfHand==='一对'?'对子':player.nameOfHand)),
       el('div',{className:'lt-stack'+(receiving?' lt-receiving':'')+(topUpRoll&&!receiving?' lt-topup-roll':'')},el('span',null,amount(shownStack)),
         hero&&seat.pendingBuy>0&&el('span',{key:seat.pendingBuy,className:'lt-pending-buy'},'+'+amount(seat.pendingBuy)+' '+t('待生效')),
-        dealer&&(!h.end||!hero)&&el('b',{title:t('庄家')},'D')),
-      dealer&&hero&&!!h.end&&el('b',{className:'lt-dealer',title:t('庄家')},'D'),
+        dealer&&(!h.end||!hero)&&el('b',{'aria-label':t('庄家')},'D')),
+      dealer&&hero&&!!h.end&&el('b',{className:'lt-dealer','aria-label':t('庄家')},'D'),
       !!bet&&!h.end?el('div',{className:'lt-bet'},el(Chip),amount(bet)):
         motion?.bets.has(seat.id)&&el('i',{className:'lt-bet lt-anchor','aria-hidden':true}))
   }
@@ -632,11 +632,11 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
             'aria-label':item.small+' '+item.label+' · '+format(item.n),
             onClick:()=>fire(item.n===all?'allin':'raise',item.n)},
             el('span',null,el('small',null,item.small),item.label),el('b',null,format(item.n))))})()),
-      el('button',{className:'lt-round table-action fold',disabled:busy,onClick:()=>fire('fold'),title:'F'},
+      el('button',{className:'lt-round table-action fold',disabled:busy,onClick:()=>fire('fold')},
         el(Ring),t('弃牌')),
       el('button',{className:'lt-round table-action raise',disabled:busy||!c.canRaise,
-        onClick:()=>c.min===all?fire('allin'):(pendingIntent=null,openRaise(c.min)),title:c.canRaise?'R':t('已封注')},t(raiseLabel)),
-      el('button',{className:'lt-round table-action call',disabled:busy,title:'C',
+        onClick:()=>c.min===all?fire('allin'):(pendingIntent=null,openRaise(c.min))},t(raiseLabel)),
+      el('button',{className:'lt-round table-action call',disabled:busy,
         onClick:()=>fire(shortCall?'allin':c.call?'call':'check')},
         c.call>0&&el('b',null,format(c.call)),t(callLabel)),
       !extended&&el('button',{className:'lt-extend',disabled:busy,'aria-label':t('延长 15 秒'),onClick:extend},

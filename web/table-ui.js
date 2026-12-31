@@ -1,4 +1,4 @@
-import {liveTable} from './live-table.js?v=32'
+import {liveTable} from './live-table.js?v=33'
 import {tableSettings,saveTableSettings,subscribeTableSettings,QUICK_DEFAULTS,ratioLabel} from './table-settings.js?v=1'
 import {rebuyView} from './rebuy.js?v=13'
 import {playGameSound,preloadGameSounds} from './game-audio.js?v=8'
@@ -103,7 +103,7 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
     const title=t(tournament?'下次升盲':'剩余时间')
     const left=tournament?timing.untilLevel:timing.remaining
     const display=tournament&&!left&&!room.closed&&!room.stop?t('最高级别'):formatClock(room.stop?0:left)
-    return el('div',{className:inline?'rf-time':'rf-clock',role:'timer','aria-label':title,title},
+    return el('div',{className:inline?'rf-time':'rf-clock',role:'timer','aria-label':title},
       inline&&el('svg',{viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','aria-hidden':true},
         el('circle',{cx:12,cy:12,r:10}),el('path',{d:'M12 6v7h5',strokeLinecap:'round',strokeLinejoin:'round'})),
       tournament&&!inline&&el('small',null,title),
@@ -132,11 +132,11 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
         el('button',{className:'table-invite',onClick:invite},t('邀请好友')),
       el('div',{className:'rf-info'},
         el('div',{className:'rf-details'},
-          el('button',{className:'code-link',title:t('复制房间 ID'),onClick:()=>copy(room.id,tell)},
+          el('button',{className:'code-link','aria-label':t('复制房间 ID'),onClick:()=>copy(room.id,tell)},
             el(Chip),blindText(rules),el(Lock),room.id),
           el(Clock,{room,inline:true})),
         el('span',{className:'limit'},'<'+room.name+'>'),
-        el('button',{onClick:invite,title:t('邀请好友')},location.host)))
+        el('button',{onClick:invite,'aria-label':t('邀请好友')},location.host)))
   }
   const CenterMemo=React.memo(CenterView,(a,b)=>{
     const ra=a.room,rb=b.room
@@ -331,7 +331,7 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
     const live=player&&seat&&!room.hand.end&&!room.closed&&!room.paused&&!room.insurance
     const returning=!!seat?.out&&!!room.hand&&!room.hand.end&&!!player
     function icon(key,label,onClick,badge) {
-      return el('button',{className:'rf-tool rf-'+key,'aria-label':t(label),title:t(label),onClick},
+      return el('button',{className:'rf-tool rf-'+key,'aria-label':t(label),onClick},
         el('i',{'aria-hidden':true,style:{backgroundPosition:(icons.indexOf(key)*100/7)+'% 50%'}}),
         !!badge&&el('b',null,badge))
     }
@@ -351,7 +351,7 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
         icon('bell',label,()=>open(approval?'requests':'players'),requests),
         icon('cart',review?'实时战绩':seat?'补充筹码':'直接入座',()=>review?open('ranking'):buy()),
         icon('history','牌局记录',()=>open('reviews'))),
-      el('button',{className:'rf-shield','aria-label':t('安全卫士'),title:t('安全卫士'),
+      el('button',{className:'rf-shield','aria-label':t('安全卫士'),
         onClick:()=>help('安全卫士','本桌由本地服务洗牌、发牌并校验行动。旁观者和对手只能查看公开的底牌。'+
           (room.rules.gps?'本桌已开启位置和 IP 限制。':''))},
         el('svg',{viewBox:'0 0 40 46',fill:'none'},
