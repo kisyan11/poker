@@ -49,9 +49,21 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
     }
     return el(Palette,{busy,send,close})
   }
+  // perf31：聊天发送成功后自动关闭抽屉。文字/快捷语/表情/语音都走
+  // bundle Chat 的同一 send 回调（回车与发送按钮同为表单 submit，
+  // 输入法组合中回车不触发 submit），在此统一包装即可全覆盖。
+  // cmd 失败会抛错（api 弹 toast），抛错时不关闭、bundle 也不清输入，
+  // 用户可改后重发；空内容在 bundle 表单层已被拦截，不会走到这里。
+  // 关闭优先点抽屉自带关闭键，走其滑出动画（215ms 后卸载），
+  // 找不到时回落 close() 直接关闭。
   function TableChat({t:room,close,cmd}) {
+    async function send(message) {
+      await cmd('chat',message)
+      const x=document.querySelector('.table-overlay .drawer-x')
+      if(x) x.click(); else close()
+    }
     return el(Drawer,{t:room,side:'left',title:'牌桌聊天',close},
-      el(Chat,{table:true,lines:room.chat,send:message=>cmd('chat',message)}))
+      el(Chat,{table:true,lines:room.chat,send}))
   }
   function Menu({t:room,cmd,close,seat,stand,disband,open}) {
     const {go,ask}=useRoom()
