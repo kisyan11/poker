@@ -1,4 +1,5 @@
-import {liveTable} from './live-table.js?v=30'
+import {liveTable} from './live-table.js?v=32'
+import {tableSettings,saveTableSettings,subscribeTableSettings,QUICK_DEFAULTS,ratioLabel} from './table-settings.js?v=1'
 import {rebuyView} from './rebuy.js?v=13'
 import {playGameSound,preloadGameSounds} from './game-audio.js?v=8'
 // Shared components for the portable React client. Keep all room commands in the app.
@@ -383,6 +384,97 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
     // Fetch just after the server deals, with a short retry for timer drift.
     return Math.min(200,Math.max(55,h.deadline-now+45))
   }
-  return {syncDelay,canReveal,seatPosition, Live, presetAmount, Center, Tools, Menu, TableChat, Reactions, Palette, Face,
+  // perf20：桌面设置三页签（牌桌设置/快捷加注/系统设置），深色弹窗。
+  // 桌面颜色/牌背/牌面/音效/人声走服务端 prefs；单位/快捷加注/预留开关
+  // 存本机 localStorage（table-settings.js）。座位/房主/返回好友桌仍在
+  // bundle 弹窗的下半部（本组件之后），不在这里重复。
+  function Settings({open,go}) {
+    const {me,api}=useRoom()
+    const [tab,setTab]=useState(0)
+    const [sel,setSel]=useState(0)
+    const [,force]=React.useReducer(n=>n+1,0)
+    React.useEffect(()=>subscribeTableSettings(force),[])
+    const s=tableSettings()
+    const prefs=me.prefs
+    const setPref=patch=>api('prefs',patch)
+    const setUnit=unit=>{saveTableSettings({unit});setPref({showBB:unit===2})}
+    const unit=prefs.showBB?2:s.unit
+    const seg=(options,value,onPick)=>el('div',{className:'ts-seg'},options.map(([v,label])=>
+      el('button',{key:v,type:'button',className:value===v?'on':'','aria-pressed':value===v,
+        onClick:()=>onPick(v)},label)))
+    const toggle=(label,on,onFlip,reserved)=>el('button',{type:'button',className:'ts-switch',
+      'aria-pressed':!!on,onClick:onFlip},
+      el('span',{className:'ts-switch-text'},el('b',null,label),
+        el('small',{className:on?'on':''},on?'已开启':'未开启',reserved?' · 预留':'')),
+      el('i',{className:'ts-toggle'+(on?' on':'')},el('i')))
+    const section=(title,body)=>el('div',{className:'ts-section'},el('h4',null,title),body)
+    const backs=['碧绿','枣红','靛蓝','葡萄','玄黑','鎏金']
+    const felts=[['经典绿','#067a5e'],['湖蓝','#126483'],['幽兰紫','#525386'],['丹霞红','#7a4148'],['龙之宝藏','#1c1a14']]
+    const ratios=s.quickRatios[s.quickCount]
+    const picked=Math.min(sel,ratios.length-1)
+    const setRatio=value=>{
+      const next={...s.quickRatios,[s.quickCount]:ratios.map((r,i)=>i===picked?value:r)}
+      saveTableSettings({quickRatios:next})
+    }
+    const pages=[
+      el('div',{key:'table',className:'ts-page'},
+        section('记分牌显示单位',seg([[0,'常规数字'],[1,'单位“万”'],[2,'大盲“BB”']],unit,setUnit)),
+        section('牌背设置',el('div',{className:'ts-backs'},backs.map((name,i)=>
+          el('button',{key:name,type:'button',className:'ts-back'+(prefs.back===i?' on':''),
+            'aria-label':'牌背 '+name,'aria-pressed':prefs.back===i,onClick:()=>setPref({back:i})},
+            el(Back,{c:'',mini:true,back:i}),el('i',{className:'ts-radio'+(prefs.back===i?' on':'')}))))),
+        section('牌面设置',el('div',{className:'ts-faces'},[[false,'经典双色'],[true,'四色大花色']].map(([four,label])=>
+          el('button',{key:label,type:'button',className:'ts-face'+(!!prefs.four===four?' on':''),
+            'aria-pressed':!!prefs.four===four,onClick:()=>setPref({four})},
+            el('span',{className:'ts-face-cards'+(four?' four':'')},
+              [['A','s'],['K','c'],['Q','d'],['J','h']].map(([rank,suit])=>
+                el('i',{key:suit,className:'ts-mini lt-'+suit},rank,el('b',null,{s:'♠',h:'♥',c:'♣',d:'♦'}[suit])))),
+            el('small',null,label))))),
+        section('桌面风格',el('div',{className:'ts-felts'},felts.map(([name,color],i)=>
+          el('button',{key:name,type:'button',className:'ts-felt'+(prefs.felt===i?' on':''),
+            'aria-pressed':prefs.felt===i,onClick:()=>setPref({felt:i})},
+            el('i',{style:{background:'radial-gradient(ellipse at 50% 42%,'+color+' 0 58%,#00000055 100%)'}}),
+            el('small',null,name)))))),
+      el('div',{key:'quick',className:'ts-page'},
+        section('牌局按钮设置',el(React.Fragment,null,
+          seg([[3,'3个按钮'],[4,'4个按钮'],[5,'5个按钮']],s.quickCount,
+            n=>{saveTableSettings({quickCount:n});setSel(0)}),
+          el('div',{className:'ts-ratios'},ratios.map((ratio,i)=>
+            el('button',{key:i,type:'button',className:'ts-ratio'+(picked===i?' on':''),
+              'aria-pressed':picked===i,onClick:()=>setSel(i)},
+              el('small',null,'底池'),el('b',null,ratioLabel(ratio))))))),
+        section('自定义底池比例',el('div',{className:'ts-slider'},
+          el('div',{className:'ts-slider-value'},ratios[picked]+'%'),
+          el('input',{type:'range',min:10,max:200,step:1,value:ratios[picked],
+            'aria-label':'自定义底池比例','--range':((ratios[picked]-10)/190*100)+'%',
+            style:{'--range':((ratios[picked]-10)/190*100)+'%'},
+            onChange:e=>setRatio(Number(e.target.value))}),
+          el('div',{className:'ts-slider-range'},el('span',null,'10%'),el('span',null,'200%')),
+          el('button',{type:'button',className:'ts-reset',
+            onClick:()=>saveTableSettings({quickRatios:{...s.quickRatios,
+              [s.quickCount]:[...QUICK_DEFAULTS[s.quickCount]]},quickXbb:false,quickPotCall:true})},
+            '↺ 恢复默认设置'))),
+        section('其他设置',el('div',{className:'ts-switches'},
+          toggle('翻前首次加注使用XBB',s.quickXbb,()=>saveTableSettings({quickXbb:!s.quickXbb})),
+          toggle('底池计算包括跟注',s.quickPotCall,()=>saveTableSettings({quickPotCall:!s.quickPotCall}))))),
+      el('div',{key:'system',className:'ts-page'},
+        section('系统开关',el('div',{className:'ts-switches'},
+          toggle('游戏音效',prefs.sound,()=>setPref({sound:!prefs.sound})),
+          toggle('游戏人声',prefs.voice,()=>setPref({voice:!prefs.voice})))),
+        section('功能开关',el('div',{className:'ts-switches'},
+          toggle('松手加注',s.looseRaise,()=>saveTableSettings({looseRaise:!s.looseRaise}),true),
+          toggle('抽好运',s.luckDraw,()=>saveTableSettings({luckDraw:!s.luckDraw}),true),
+          toggle('猜手牌',s.guessHand,()=>saveTableSettings({guessHand:!s.guessHand}),true))),
+        el('div',{className:'ts-links'},
+          el('button',{type:'button',onClick:()=>open&&open('rules')},'规则说明'),
+          el('button',{type:'button',onClick:()=>go&&go('settings')},'系统设置')))
+    ]
+    return el('div',{className:'ts-settings'},
+      el('div',{className:'ts-tabs',role:'tablist'},['牌桌设置','快捷加注','系统设置'].map((name,i)=>
+        el('button',{key:name,type:'button',role:'tab','aria-selected':tab===i,
+          className:tab===i?'on':'',onClick:()=>setTab(i)},name))),
+      pages[tab])
+  }
+  return {syncDelay,canReveal,seatPosition, Live, presetAmount, Center, Tools, Menu, TableChat, Reactions, Palette, Face, Settings,
     ...rebuyView({React,useRoom,useDialog,translate:t,format})}
 }

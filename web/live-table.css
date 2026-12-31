@@ -455,3 +455,16 @@
 @media (pointer:coarse) {
   .lt-chip,.lt-award,.lt-reveal-card.shown .lt-card {filter:none}
 }
+
+/* perf19：结算展示——非 hero 亮牌牌型、获奖横幅牌型、下一手跳过按钮 */
+.lt-seat .lt-show-rank{top:160%;color:#ffe9a8;font-weight:600;text-shadow:0 1px 3px #00241b}
+.lt-award-hand{color:#fff3c4;font-size:max(12px,calc(2.2 * var(--u)));font-weight:600;text-shadow:0 1px 3px #00241b}
+.lt-skip{display:block;margin:.35em auto 0;padding:.28em .9em;border-radius:999px;
+  background:#ffffff2b;color:#fff;font-weight:600;backdrop-filter:blur(2px)}
+.lt-skip:active{background:#ffffff47}
+
+/* perf20：新增两种牌背（玄黑/鎏金），纯 CSS 图案；覆盖 bundle 的 back 基础样式。 */
+.playing-card.back-4{background:repeating-linear-gradient(45deg,#0000 0 .17em,#ffffff14 .18em .22em),#23262b}
+.playing-card.back-5{background:repeating-linear-gradient(45deg,#0000 0 .17em,#7a5a1433 .18em .22em),linear-gradient(160deg,#e8c877,#b98a2e)}
+.lt-back .playing-card.back-4{background-color:#23262b}
+.lt-back .playing-card.back-5{background-color:#c9a24a}

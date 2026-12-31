@@ -1331,7 +1331,8 @@ function accountAction(s2, u, token, cmd, b) {
     case "prefs": {
       for (const key of Object.keys(initialPrefs)) {
         if (b[key] === void 0 || typeof b[key] !== typeof initialPrefs[key]) continue;
-        if (key === "back" || key === "felt") int(b[key], 0, 3);
+        if (key === "back") int(b[key], 0, 5);
+        if (key === "felt") int(b[key], 0, 4);
         if (key === "language")
           requireThat(["\u7B80\u4F53\u4E2D\u6587", "\u7E41\u9AD4\u4E2D\u6587", "English"].includes(b[key]), "\u6682\u4E0D\u652F\u6301\u6B64\u8BED\u8A00");
         Object.assign(u.prefs, { [key]: b[key] });
@@ -1875,13 +1876,23 @@ function ready(r) {
   return ready2.length >= need && (ready2.some((p) => !p.bot) || r.rules.mode === "sng" && !!r.started) && (r.started || !r.rules.waitFull || ready2.length === r.rules.seats);
 }
 const FIRST_DEAL_MS = 2000;
-const DEAL_DELAY_MS = 3000;
+// perf19 结算展示：摊牌手停留 5.5s 看清牌型/胜负，非摊牌（弃牌收池）1.8s 即可；
+// 展示期间入座玩家可点「下一手」跳过（skipReveal，最早 end+1.2s，保飞筹码动画），
+// 补码成功也会把剩余等待压到最短（见 buy 命令），不再固定等满。
+const SHOWDOWN_REVEAL_MS = 5500;
+const FOLD_REVEAL_MS = 1800;
+function dealDelay(h) {
+  return h?.showdown ? SHOWDOWN_REVEAL_MS : FOLD_REVEAL_MS;
+}
 function revealUntil(h) {
-  return h.end ? h.end + DEAL_DELAY_MS + (h.revealPause || 0) : 0;
+  return h.end ? h.end + dealDelay(h) + (h.revealPause || 0) : 0;
 }
 function schedule(r, at = Date.now()) {
   if (!r.closed && !r.stop && !r.paused && (!r.hand || r.hand.end) && !r.next && (r.started || r.rules.autoStart) && ready(r))
-    r.next = at + (r.started ? DEAL_DELAY_MS : FIRST_DEAL_MS);
+    // 结算展示窗已过（如清零后隔了一会儿才补码）就别再等满一轮，0.4s 后发牌。
+    r.next = !r.started ? at + FIRST_DEAL_MS
+      : r.hand?.end ? Math.max(at + 400, revealUntil(r.hand))
+      : at + FOLD_REVEAL_MS;
 }
 function special(r, h, now) {
   const rule = h.rules, bb = h.bb;
@@ -2127,7 +2138,7 @@ function complete(s2, r, h, archive2, now) {
   }
   if (r.stop || r.deadline && r.deadline <= now)
     closeRoom(s2, r, now);
-  else r.next = ready(r) ? now + DEAL_DELAY_MS : 0;
+  else r.next = ready(r) ? now + dealDelay(h) : 0;
 }
 function begin(s2, r, archive2, now = Date.now()) {
   requireThat(!r.closed && !r.stop && !r.paused && (!r.hand || r.hand.end), "\u5F53\u524D\u65E0\u6CD5\u5F00\u5C40");
@@ -2279,10 +2290,22 @@ function roomCommand(s2, r, u, cmd, b, crowd2, client, archive2, now = Date.now(
         client.gps = b.gps;
       }
       const accepted = buyIn(r, { ...profile(u), seat: b.seat, stack: b.amount, bot: false }, a);
+      // perf19：本手已结束时补码成功，不再等满结算展示——压到 0.6s 后发下一手，
+      // 但摊牌手至少保留 end+2s 让其他人看清结算（想更快可点「下一手」）。
+      if (accepted && r.hand?.end && r.next > now + 600 && ready(r))
+        r.next = Math.max(now + 600, r.hand.end + (r.hand.showdown ? 2000 : 800));
       if (!accepted)
         notify(s2.users[r.owner], "\u724C\u5C40", "\u5E26\u5165\u7533\u8BF7", u.name + " \u7533\u8BF7\u5E26\u5165 " + b.amount, "room/" + r.id);
       schedule(r, now);
       return accepted;
+    }
+    case "skipReveal": {
+      // perf19：结算展示期间入座玩家点「下一手」跳过剩余等待；
+      // end+1.2s 前不受理，保证飞筹码/获奖动画播完。
+      requireThat(own && h?.end && r.next > now, "当前不在结算展示中");
+      requireThat(now >= h.end + 1200, "结算展示中，稍等一下");
+      r.next = now;
+      break;
     }
     case "cancelBuy":
       r.requests = r.requests.filter((q) => q.player.id !== id);

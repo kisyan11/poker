@@ -1,4 +1,5 @@
 import {playActionVoice,playGameSound,preloadGameSounds} from './game-audio.js?v=8'
+import {tableSettings,subscribeTableSettings,formatUnit,quickAmount,ratioLabel,BB_PRESETS} from './table-settings.js?v=1'
 
 // Render the current hand using only the viewer's public table state.
 export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, format, cardName, Center, seatPosition}) {
@@ -163,6 +164,7 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
       (a.me.notes[a.seat.id]?.alias||'')===(b.me.notes[b.seat.id]?.alias||'')&&
       a.me.prefs.back===b.me.prefs.back&&a.me.prefs.four===b.me.prefs.four&&
       a.me.prefs.showBB===b.me.prefs.showBB&&a.me.prefs.language===b.me.prefs.language&&
+      a.unit===b.unit&&
       seatNowKey(a)===seatNowKey(b)&&
       seatActionKind(a)===seatActionKind(b)
   }
@@ -259,6 +261,9 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
             el(Card,{code,prefs:me.prefs,marked:h.end&&player.bestCards?.includes(code)}))
         })),
       hero&&el('div',{className:'lt-rank'+(label?' lt-reveal-label':'')},label||(folded?t('弃牌'):rank?t(rank==='一对'?'对子':rank):'')),
+      // perf19：摊牌后非 hero 亮牌玩家座位下显示牌型，结算时一眼看清大小。
+      !hero&&h.end&&revealed&&player?.nameOfHand&&
+        el('div',{className:'lt-rank lt-show-rank'},t(player.nameOfHand==='一对'?'对子':player.nameOfHand)),
       el('div',{className:'lt-stack'+(receiving?' lt-receiving':'')+(topUpRoll&&!receiving?' lt-topup-roll':'')},el('span',null,amount(shownStack)),
         hero&&seat.pendingBuy>0&&el('span',{key:seat.pendingBuy,className:'lt-pending-buy'},'+'+amount(seat.pendingBuy)+' '+t('待生效')),
         dealer&&(!h.end||!hero)&&el('b',{title:t('庄家')},'D')),
@@ -273,7 +278,7 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
   const Seat=React.memo(SeatView,seatPropsEqual)
   function roundResult(room,seat,player,now) {
     const h=room.hand
-    if(room.paused||room.closed||now>=(h?.revealUntil??(room.next||h?.end+3000))) return null
+    if(room.paused||room.closed||now>=(h?.revealUntil??(room.next||h?.end+5500))) return null
     if(!h?.end||!seat||!player||player.folded||!player.won||player.seat!==seat.seat) return null
     const gain=player.stack-player.start
     if(gain<0) return null
@@ -290,7 +295,10 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
         el('span',{role:'status'},
           result.win?el('img',{src:'./art/win-title.png',alt:'YOU WIN!',draggable:false}):
             el('strong',null,t('平分底池')),
-          el('b',null,delta))),
+          el('b',null,delta),
+          // perf19：获奖横幅带上自己的牌型，不用猜靠什么赢的。
+          player?.nameOfHand&&el('small',{className:'lt-award-hand'},
+            t(player.nameOfHand==='一对'?'对子':player.nameOfHand)))),
       h.boards[0].length<5&&el('button',{className:'lt-after lt-peek',onClick:peek},
         el('span',null,t(room.peeked?'查看余牌':'偷偷看牌')),
         el('small',null,room.peeked?t('已查看'):me.wallet.peek?t('看牌卡 ×1'):t('模拟钻石 ×1'))),
@@ -385,7 +393,9 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
     return el('div',{ref:layer,className:'lt-chip-layer','aria-hidden':true},flights)
   }
   function Live({room,invite,showScore,sit,showPlayer,peek,showCard}) {
-    const {me,now}=useRoom()
+    const {me,now,api}=useRoom()
+    const [,forceSettings]=React.useReducer(n=>n+1,0)
+    React.useEffect(()=>subscribeTableSettings(forceSettings),[])
     const optState=useOptimistic()
     const h=room.hand, rules=room.rules, mine=room.seats.find(s=>s.id===me.id)
     const opt=validOptimistic(room,me.id)
@@ -419,15 +429,15 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
           const seat=player?.seat??0
           if(move.kind==='check'){
             playGameSound('check')
-            playActionVoice('check',seat)
+            playActionVoice('check',seat,me.prefs.voice!==false)
           }else if(move.kind==='fold'){
             playGameSound('fold')
-            playActionVoice('fold',seat)
+            playActionVoice('fold',seat,me.prefs.voice!==false)
           }else if(move.kind==='timeout'){
             playGameSound('time-warning')
           }else if(['bet','raise','call','allin'].includes(move.kind)){
             playGameSound('chips-to-table')
-            playActionVoice(move.kind,seat)
+            playActionVoice(move.kind,seat,me.prefs.voice!==false)
           }
         }
       }
@@ -483,7 +493,8 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
       return ()=>cancelAnimationFrame(frame)
     },[h.id,h.turn,h.deadline,h.end,room.paused,room.insurance,room.closed,room.rules.turnTime])
     const motion=useChipMotion(h)
-    const amount=n=>me.prefs.showBB?format(n/h.bb)+' BB':format(n)
+    const ts=tableSettings()
+    const amount=n=>formatUnit(n,me.prefs.showBB?2:ts.unit,h.bb,format)
     const collected=h.pot-h.players.reduce((sum,p)=>sum+p.bet,0)
     const count=rules.seats
     const boards=h.boards.filter(b=>b.length)
@@ -511,8 +522,13 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
             el(Card,{code,prefs:me.prefs})))))),
         !award&&el('div',{className:'lt-notes'},
           !!h.end&&el('button',{className:'lt-result',onClick:showScore},
-            h.players.filter(p=>p.won).map(p=>p.name+' +'+amount(p.won)).join(' · ')),
-          note&&el('span',null,t(note)))),
+            h.players.filter(p=>p.won).map(p=>p.name+(p.nameOfHand?'（'+t(p.nameOfHand==='一对'?'对子':p.nameOfHand)+'）':'')+' +'+amount(p.won)).join(' · ')),
+          note&&el('span',null,t(note)),
+          // perf19：结算展示停留更久（摊牌 5.5s），看清了可点「下一手」跳过；
+          // 服务端 end+1.2s 前不受理，保飞筹码动画。旧服务端无此命令时 api
+          // 会 toast 报错，展示照常走完，不影响牌局。
+          !!h.end&&room.next&&mine&&!room.paused&&!room.closed&&
+            el('button',{className:'lt-skip',onClick:()=>api('skipReveal',{room:room.id})},t('下一手')+' ▸'))),
       Array.from({length:count},(_,index)=>{
         const key=(index+(mine?.seat??0))%count
         const point=seatPosition(count,index,false)
@@ -520,7 +536,7 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
         if(!seat) return rules.mode==='sng'&&room.started?null:el('button',{key,className:'free-seat',disabled:!!room.closed,
           style:{left:point[0]+'%',top:point[1]+'%'},'aria-label':'空位'+(mine?' · 邀请好友':''),
           onClick:()=>mine?invite():sit(key)},el(Plus))
-        return el(Seat,{key,index,room,seat,point,amount,showPlayer,showCard,motion,me,now,
+        return el(Seat,{key,index,room,seat,point,amount,unit:me.prefs.showBB?2:ts.unit,showPlayer,showCard,motion,me,now,
           opt:seat.id===me.id?opt:null,player:h.players.find(p=>p.id===seat.id&&p.seat===key)})
       }))
   }
@@ -532,6 +548,8 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
   }
   function LiveActions({room,player,act,openRaise,queued,setQueued,busy,extend}) {
     const {me,now}=useRoom()
+    const [,forceSettings]=React.useReducer(n=>n+1,0)
+    React.useEffect(()=>subscribeTableSettings(forceSettings),[])
     const optState=useOptimistic()
     const h=room.hand,c=h.choices
     const opt=c?validOptimistic(room,player.id):null
@@ -604,12 +622,16 @@ export function liveTable({React, useRoom, translate:t, Avatar, Back, Plus, form
     const callLabel=shortCall?'全下':c.call?'跟注':'让牌'
     return el('div',{className:'lt-controls my-turn',style:timerVars(room,now)},
       c.canRaise&&c.min<all&&el('div',{className:'lt-presets'},
-        [[1,3],[1,2],[2,3],[1,1]].map(([a,b],i)=>{
-          const fraction=b===1?'1':a+'/'+b
-          const n=presetAmount(h,c,a/b)
-          return el('button',{key:i,disabled:busy,'aria-label':t('底池')+' '+fraction+' · '+format(n),
-            onClick:()=>fire(n===all?'allin':'raise',n)},el('span',null,el('small',null,t('底池')),fraction),el('b',null,format(n)))
-        })),
+        (()=>{const ts=tableSettings()
+          const xbb=ts.quickXbb&&h.street===0&&c.target<=h.bb
+          const items=xbb?BB_PRESETS.slice(0,ts.quickCount).map(m=>({label:m+'BB',small:'加注',
+            n:Math.max(c.min,Math.min(c.max,Math.round(h.bb*m)))}))
+            :ts.quickRatios[ts.quickCount].map(ratio=>({label:ratioLabel(ratio),small:t('底池'),
+              n:quickAmount(h,c,ratio,ts.quickPotCall)}))
+          return items.map((item,i)=>el('button',{key:i,disabled:busy,
+            'aria-label':item.small+' '+item.label+' · '+format(item.n),
+            onClick:()=>fire(item.n===all?'allin':'raise',item.n)},
+            el('span',null,el('small',null,item.small),item.label),el('b',null,format(item.n))))})()),
       el('button',{className:'lt-round table-action fold',disabled:busy,onClick:()=>fire('fold'),title:'F'},
         el(Ring),t('弃牌')),
       el('button',{className:'lt-round table-action raise',disabled:busy||!c.canRaise,
