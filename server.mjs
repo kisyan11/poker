@@ -1428,6 +1428,20 @@ function accountAction(s2, u, token, cmd, b) {
       return;
     }
   }
+  // perf29 玩家资料卡：性别/签名/钻石 + 生涯数据（聚合该玩家在全部房间
+  // score 的 hands/won/vpip/sd/sdWon）。只读命令，不改状态；允许查自己。
+  if (cmd === "playerCard") {
+    const target = get(s2.users, b.id, "\u672A\u627E\u5230\u8BE5\u672C\u5730\u73A9\u5BB6");
+    const stats = { hands: 0, won: 0, vpip: 0, sd: 0, sdWon: 0 };
+    for (const room of Object.values(s2.rooms)) {
+      const sc = room.scores[target.id];
+      if (!sc) continue;
+      stats.hands += sc.hands || 0; stats.won += sc.won || 0;
+      stats.vpip += sc.vpip || 0; stats.sd += sc.sd || 0; stats.sdWon += sc.sdWon || 0;
+    }
+    return { ...profile(target), gender: target.gender || "", bio: target.bio || "",
+      diamond: target.wallet?.diamond || 0, stats };
+  }
   const other = get(s2.users, b.id, "\u672A\u627E\u5230\u8BE5\u672C\u5730\u73A9\u5BB6");
   requireThat(id !== other.id, "\u4E0D\u80FD\u9009\u62E9\u81EA\u5DF1");
   if (cmd === "findUser") return profile(other);
@@ -1772,6 +1786,8 @@ function buyIn(r, player, approved = false, reserved = false) {
     hands: 0,
     won: 0,
     vpip: 0,
+    sd: 0,
+    sdWon: 0,
     fish: 0,
     active: 0,
     bot,
@@ -2054,6 +2070,9 @@ function complete(s2, r, h, archive2, now) {
     p.bonus -= deposit;
     score.net += p.stack - p.start - incurred;
     if (p.won) score.won++;
+    // perf29 资料卡摊牌胜率：进入摊牌（未弃牌且摊牌结算）与摊牌赢池计数，
+    // 历史手牌无此字段，从本版起累计（旧 score 用 ||0 兼容）。
+    if (h.showdown && !p.folded) { score.sd = (score.sd || 0) + 1; if (p.won) score.sdWon = (score.sdWon || 0) + 1; }
     if (h.moves.some(
       (m) => m.id === p.id && m.street === 0 && ["bet", "call", "raise", "allin"].includes(m.kind)
     ))

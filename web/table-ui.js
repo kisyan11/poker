@@ -536,6 +536,104 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
           'aria-selected':tab===i,className:tab===i?'on':'',onClick:()=>setTab(i)},name))),
       tab?insurancePage:handsPage)
   }
-  return {syncDelay,canReveal,seatPosition, Live, presetAmount, Center, Tools, Menu, TableChat, Reactions, Palette, Face, Settings, Rules,
+
+  // perf29：点击头像的玩家资料卡（参考图：深绿半透明卡片）。
+  // 数据走服务端 playerCard 命令（性别/签名/钻石/生涯聚合数据）；
+  // 陪练无账号数据，用本桌 score 兜底。表情点击发到牌桌聊天并关闭；
+  // 自己签名可点笔编辑（profile 命令）；他人保留好友/屏蔽/备注入口。
+  function PlayerCard({p:player,close}) {
+    const {me,api,go,tell,s:state}=useRoom()
+    const self=me.id===player.id
+    const bot=String(player.id).startsWith('bot')
+    const [card,setCard]=useState(null)
+    const [busy,setBusy]=useState(false)
+    const [editing,setEditing]=useState(false)
+    const [bio,setBio]=useState('')
+    const [noteOpen,setNoteOpen]=useState(false)
+    const [note,setNote]=useState(()=>me.notes[player.id]||{tag:0,alias:'',memo:''})
+    React.useEffect(()=>{
+      if(bot) return
+      let live=true
+      api('playerCard',{id:player.id}).then(d=>{if(live)setCard(d)}).catch(()=>{})
+      return ()=>{live=false}
+    },[player.id])
+    const roomScore=state?.table?.scores?.find(x=>x.id===player.id)
+    const stats=card?.stats||roomScore||{hands:0,won:0,vpip:0,sd:0,sdWon:0}
+    const pct=(a,b)=>b?Math.round(a/b*100)+'%':'—'
+    const gender=card?.gender||(self?me.gender:'')
+    const bioText=card?.bio??(self?me.bio:'')
+    const diamond=card?.diamond??(self?me.wallet?.diamond:undefined)
+    const quickFaces=['😡','😈','🤮','🙂','🥺','😍','😎','😭','😜','🤔']
+    async function sendFace(text) {
+      if(busy||!state?.table) return
+      setBusy(true)
+      try {await api('chat',{room:state.table.id,kind:'emoji',text}); close()}
+      catch(e){tell(e.message)} finally {setBusy(false)}
+    }
+    async function saveBio() {
+      if(busy) return
+      setBusy(true)
+      try {
+        await api('profile',{name:me.name,avatar:me.avatar,gender:me.gender,bio:bio.trim()})
+        setCard(c=>c?{...c,bio:bio.trim()}:c); setEditing(false); tell('签名已保存')
+      } catch(e){tell(e.message)} finally {setBusy(false)}
+    }
+    const stat=(label,value)=>el('div',{className:'pc-stat',key:label},
+      el('small',null,label),el('b',null,value))
+    return el(Popup,{title:'玩家资料',className:'pc-card',close},
+      el('div',{className:'pc-head'},
+        el(Avatar,{p:player,size:5.2}),
+        el('div',{className:'pc-id'},
+          el('div',{className:'pc-name'},
+            gender==='男'&&el('span',{className:'pc-gender male','aria-label':'男'},'♂'),
+            gender==='女'&&el('span',{className:'pc-gender female','aria-label':'女'},'♀'),
+            el('b',null,me.notes[player.id]?.alias||player.name)),
+          bot?el('div',{className:'pc-sub'},'电脑陪练'):
+            el('div',{className:'pc-sub'},
+              el('span',{className:'pc-idtag'},'ID'),player.id,
+              diamond!=null&&el('span',{className:'pc-diamond'},'💎 ',diamond)),
+          !bot&&(editing?
+            el('div',{className:'pc-bio-edit'},
+              el('input',{value:bio,maxLength:100,placeholder:'写一句自我介绍','aria-label':'个人签名',
+                onChange:e=>setBio(e.target.value)}),
+              el('button',{type:'button',disabled:busy,onClick:saveBio},'保存')):
+            el('div',{className:'pc-bio'},
+              el('span',null,'签名：'+(bioText||'这家伙很懒，什么信息都没留')),
+              self&&el('button',{type:'button','aria-label':'编辑签名',
+                onClick:()=>{setBio(bioText||'');setEditing(true)}},'✎'))))),
+      el('div',{className:'pc-stats'},
+        stat('总手数',format(stats.hands||0)),
+        stat('胜率',pct(stats.won||0,stats.hands||0)),
+        stat('入池率',pct(stats.vpip||0,stats.hands||0)),
+        stat('摊牌胜率',pct(stats.sdWon||0,stats.sd||0))),
+      state?.table&&el('div',{className:'pc-faces'},
+        quickFaces.map(text=>el('button',{key:text,type:'button','aria-label':text,
+          disabled:busy,onClick:()=>sendFace(text)},el(Face,{text})))),
+      self?el('button',{type:'button',className:'pc-action',
+          onClick:()=>{close();go('profile')}},'编辑资料'):
+        !bot&&el('div',{className:'pc-actions'},
+          el('button',{type:'button',className:'pc-action',onClick:async()=>{
+            if(me.friends.includes(player.id)){close();go('dm/'+player.id)}
+            else {await api('friend',{id:player.id});tell('好友申请已发送');close()}
+          }},me.friends.includes(player.id)?'发消息':'加为好友'),
+          el('button',{type:'button',className:'pc-action',onClick:()=>setNoteOpen(!noteOpen)},'备注'),
+          el('button',{type:'button',className:'pc-action',onClick:async()=>{
+            await api('block',{id:player.id});close()
+          }},me.blocks.includes(player.id)?'解除屏蔽':'屏蔽')),
+      noteOpen&&!self&&!bot&&el('div',{className:'pc-note'},
+        el('input',{placeholder:'备注昵称',value:note.alias,maxLength:20,
+          onChange:e=>setNote({...note,alias:e.target.value})}),
+        el('textarea',{placeholder:'私密笔记',value:note.memo,maxLength:200,
+          onChange:e=>setNote({...note,memo:e.target.value})}),
+        el('select',{'aria-label':'玩家标签',value:note.tag,
+          onChange:e=>setNote({...note,tag:Number(e.target.value)})},
+          [[0,'无'],[1,'谨慎'],[2,'激进'],[3,'稳健'],[4,'宽松']].map(([v,label])=>
+            el('option',{key:v,value:v},label))),
+        el('button',{type:'button',className:'pc-action',onClick:async()=>{
+          await api('note',{id:player.id,...note});tell('已保存');close()
+        }},'保存备注')))
+  }
+
+  return {syncDelay,canReveal,seatPosition, Live, presetAmount, Center, Tools, Menu, TableChat, Reactions, Palette, Face, Settings, Rules, PlayerCard,
     ...rebuyView({React,useRoom,useDialog,translate:t,format})}
 }

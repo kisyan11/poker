@@ -897,3 +897,56 @@ html, body {overscroll-behavior-x: none}
 /* perf28：未落座时补充筹码置灰禁用（设置弹窗座位项 + 右上购物车图标） */
 .sheet.tools-modal .btn:disabled{opacity:.38;filter:grayscale(.7);cursor:not-allowed}
 .rf-tool:disabled{opacity:.32;filter:grayscale(.85);cursor:not-allowed}
+
+/* perf29：玩家资料卡 + 设置/规则弹窗半透明（毛玻璃）。
+   深色 rgba 背景 + backdrop-filter 轻模糊（半径克制保移动端性能），
+   内部卡片同步改半透明，文字保持高对比。 */
+.shade.center .sheet.tools-modal,
+.shade.center .sheet.rules-modal{
+  background:rgba(10,22,20,.72);backdrop-filter:blur(10px) saturate(1.2);
+  -webkit-backdrop-filter:blur(10px) saturate(1.2)}
+.sheet.tools-modal .ts-back,.sheet.tools-modal .ts-face,.sheet.tools-modal .ts-felt,
+.sheet.tools-modal .ts-slider,.sheet.tools-modal .ts-switch,
+.sheet.rules-modal .rl-odds span{background:rgba(255,255,255,.07)}
+.sheet.tools-modal .ts-seg button,.sheet.tools-modal .ts-ratio,
+.sheet.tools-modal .btn.light,.sheet.tools-modal .btn.grey{background:rgba(255,255,255,.1)}
+.rf-mask:has(.pc-card){background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center}
+.pc-card{width:min(92vw,26rem);max-height:88dvh;overflow-y:auto;border-radius:1.1rem;
+  padding:1.1rem;color:#eef6f3;background:rgba(8,32,28,.78);
+  backdrop-filter:blur(12px) saturate(1.25);-webkit-backdrop-filter:blur(12px) saturate(1.25);
+  border:1px solid rgba(255,255,255,.16);box-shadow:0 1.2rem 3rem rgba(0,0,0,.55)}
+.pc-head{display:flex;gap:1rem;align-items:center}
+.pc-head .av{flex:none}
+.pc-id{min-width:0;flex:1}
+.pc-name{display:flex;align-items:center;gap:.4rem;font-size:1.25rem}
+.pc-name b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pc-gender{font-weight:700}
+.pc-gender.male{color:#4db8ff}
+.pc-gender.female{color:#ff7eb0}
+.pc-sub{display:flex;align-items:center;gap:.45rem;margin-top:.35rem;color:#b9d4cd;font-size:.92rem}
+.pc-idtag{background:rgba(255,255,255,.16);border-radius:.3rem;padding:.05rem .35rem;font-size:.78rem;font-weight:700}
+.pc-diamond{color:#7fe7dc;font-weight:700}
+.pc-bio{display:flex;align-items:flex-start;gap:.35rem;margin-top:.5rem;color:#cfe3dd;font-size:.92rem;line-height:1.45}
+.pc-bio span{flex:1;min-width:0}
+.pc-bio button{color:#9fd8cf;font-size:1rem;padding:.1rem .25rem}
+.pc-bio-edit{display:flex;gap:.45rem;margin-top:.5rem}
+.pc-bio-edit input{flex:1;min-width:0;border-radius:.55rem;border:1px solid rgba(255,255,255,.25);
+  background:rgba(255,255,255,.1);color:#fff;padding:.5rem .6rem}
+.pc-bio-edit button{color:#12c9b8;font-weight:700;padding:0 .4rem}
+.pc-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:.5rem;margin-top:1rem;
+  background:rgba(255,255,255,.08);border-radius:.8rem;padding:.8rem .4rem}
+.pc-stat{display:flex;flex-direction:column;align-items:center;gap:.25rem}
+.pc-stat small{color:#b9d4cd;font-size:.85rem}
+.pc-stat b{color:#19d3c5;font-size:1.15rem}
+.pc-faces{display:grid;grid-template-columns:repeat(5,1fr);gap:.4rem;margin-top:.8rem;
+  background:rgba(255,255,255,.08);border-radius:.8rem;padding:.8rem .5rem}
+.pc-faces button{font-size:2.2rem;line-height:1;padding:.25rem 0;border-radius:.6rem}
+.pc-faces button:active{background:rgba(255,255,255,.14)}
+.pc-faces button:disabled{opacity:.45}
+.pc-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:.55rem;margin-top:.8rem}
+.pc-action{width:100%;margin-top:.8rem;padding:.68rem;border-radius:.65rem;font-weight:700;
+  background:rgba(18,201,184,.22);color:#d9fff9;border:1px solid rgba(18,201,184,.45)}
+.pc-actions .pc-action{margin-top:0}
+.pc-note{display:flex;flex-direction:column;gap:.55rem;margin-top:.8rem}
+.pc-note input,.pc-note textarea,.pc-note select{border-radius:.55rem;
+  border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.1);color:#fff;padding:.55rem .65rem}
