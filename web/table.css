@@ -848,3 +848,8 @@ html, body {overscroll-behavior-x: none}
   min-width:2.75rem;min-height:2.75rem;border:1px solid #ffffff26}
 .sheet.tools-modal .sheet-top .round svg{width:1.25rem;height:1.25rem}
 .sheet.tools-modal .sheet-top .round:active{background:#2e3a4c}
+
+/* perf24：桌面设置弹窗固定宽高，三页签切换不跳动。
+   高度按内容最多的牌桌设置页签定，超出部分弹窗内滚动（overflow-y:auto 已有）；
+   小屏用 dvh 封顶。 */
+.shade.center .sheet.tools-modal{width:min(94vw,32rem);height:min(88dvh,44rem)}

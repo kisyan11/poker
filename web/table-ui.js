@@ -349,7 +349,6 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
       icon('menu','牌桌菜单',()=>open('menu')),
       el('div',{className:'rf-top'},
         icon('bell',label,()=>open(approval?'requests':'players'),requests),
-        icon('add','邀请好友',invite),
         icon('cart',review?'实时战绩':seat?'补充筹码':'直接入座',()=>review?open('ranking'):buy()),
         icon('history','牌局记录',()=>open('reviews'))),
       el('button',{className:'rf-shield','aria-label':t('安全卫士'),title:t('安全卫士'),
@@ -464,10 +463,7 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
         section('功能开关',el('div',{className:'ts-switches'},
           toggle('松手加注',s.looseRaise,()=>saveTableSettings({looseRaise:!s.looseRaise}),true),
           toggle('抽好运',s.luckDraw,()=>saveTableSettings({luckDraw:!s.luckDraw}),true),
-          toggle('猜手牌',s.guessHand,()=>saveTableSettings({guessHand:!s.guessHand}),true))),
-        el('div',{className:'ts-links'},
-          el('button',{type:'button',onClick:()=>open&&open('rules')},'规则说明'),
-          el('button',{type:'button',onClick:()=>go&&go('settings')},'系统设置')))
+          toggle('猜手牌',s.guessHand,()=>saveTableSettings({guessHand:!s.guessHand}),true))))
     ]
     return el('div',{className:'ts-settings'},
       el('div',{className:'ts-tabs',role:'tablist'},['牌桌设置','快捷加注','系统设置'].map((name,i)=>
