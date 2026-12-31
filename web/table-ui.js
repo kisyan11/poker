@@ -471,10 +471,11 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
           className:tab===i?'on':'',onClick:()=>setTab(i)},name))),
       pages[tab])
   }
-  // perf26：规则说明双页签（牌型 / 保险规则），对齐参考截图的深色弹窗。
+  // perf27：规则弹窗删标题/关闭按钮与底部本桌信息，牌型 10 行一屏展示
+  //（perf26 双页签：牌型 / 保险规则，深色弹窗）。
   // 牌面跟随用户四色偏好；保险内容为本游戏自己的规则（固定赔率表，
   // 与服务端 INSURANCE_ODDS_DEFAULT 一致，后台可调）。
-  function Rules({mode,info}) {
+  function Rules({mode}) {
     const {me}=useRoom()
     const [tab,setTab]=useState(0)
     const four=!!me?.prefs?.four
@@ -530,10 +531,7 @@ export function tableView({React, useRoom, translate: t, useDialog, Drawer,
       el('div',{className:'ts-tabs rl-tabs',role:'tablist'},
         ['牌型','保险规则'].map((name,i)=>el('button',{key:name,type:'button',role:'tab',
           'aria-selected':tab===i,className:tab===i?'on':'',onClick:()=>setTab(i)},name))),
-      tab?insurancePage:handsPage,
-      info?.length?el('div',{className:'rl-info'},
-        info.map(([label,value])=>el('div',{key:label,className:'rl-info-row'},
-          el('span',null,label),el('b',null,value)))):null)
+      tab?insurancePage:handsPage)
   }
   return {syncDelay,canReveal,seatPosition, Live, presetAmount, Center, Tools, Menu, TableChat, Reactions, Palette, Face, Settings, Rules,
     ...rebuyView({React,useRoom,useDialog,translate:t,format})}
